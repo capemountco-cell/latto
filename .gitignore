@@ -1,1 +1,9 @@
-node_modules/
+.DS_Store
+*.xcodeproj/
+build/
+dist/
+dmgroot/
+SourcePackages/
+.build/
+.swiftpm/
+DerivedData/

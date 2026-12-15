@@ -1,0 +1,125 @@
+import Foundation
+import LattoCore
+
+struct LibraryItem: Codable, Identifiable, Hashable {
+    var id: String          // info-hash (hex)
+    var title: String
+    var magnet: String
+    var posterURL: String?
+    var sizeBytes: Int64?
+    var fileIndex: Int?
+    var fileName: String?
+    var position: Double = 0
+    var duration: Double = 0
+    var addedAt: Date = Date()
+    var lastPlayedAt: Date = Date()
+    var isFavorite = false
+
+    var progress: Double { duration > 0 ? min(1, position / duration) : 0 }
+    var isInProgress: Bool { position > 15 && (duration == 0 || position < duration - 60) }
+    var initials: String {
+        let words = title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).prefix(2)
+        return words.map { String($0.prefix(1)).uppercased() }.joined()
+    }
+}
+
+/// The person's history, favourites and play positions, saved as JSON in Application Support.
+@MainActor
+final class LibraryStore: ObservableObject {
+    @Published private(set) var items: [LibraryItem] = []
+    @Published private(set) var recentSearches: [String] = []
+    private let url: URL
+
+    struct Snapshot: Codable {
+        var items: [LibraryItem]
+        var recentSearches: [String]
+    }
+
+    init(directory: URL? = nil) {
+        let dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Latto", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("library.json")
+        if let data = try? Data(contentsOf: url), let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            items = snap.items
+            recentSearches = snap.recentSearches
+        }
+    }
+
+    var continueWatching: [LibraryItem] { items.filter(\.isInProgress).sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
+    var favorites: [LibraryItem] { items.filter(\.isFavorite).sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
+    var history: [LibraryItem] { items.sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
+
+    func item(_ id: String) -> LibraryItem? { items.first { $0.id == id } }
+
+    @discardableResult
+    func recordPlay(magnet: MagnetLink, title: String, posterURL: String?, sizeBytes: Int64?) -> LibraryItem {
+        let id = magnet.infoHashHex
+        if let i = items.firstIndex(where: { $0.id == id }) {
+            items[i].lastPlayedAt = Date()
+            if items[i].posterURL == nil { items[i].posterURL = posterURL }
+            if items[i].sizeBytes == nil { items[i].sizeBytes = sizeBytes }
+            save()
+            return items[i]
+        }
+        let item = LibraryItem(id: id, title: title, magnet: magnet.uriString, posterURL: posterURL, sizeBytes: sizeBytes)
+        items.insert(item, at: 0)
+        save()
+        return item
+    }
+
+    func updateTitle(_ id: String, title: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].title != title else { return }
+        items[i].title = title
+        save()
+    }
+
+    func updatePlayback(_ id: String, fileIndex: Int?, fileName: String?, position: Double, duration: Double) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].fileIndex = fileIndex
+        items[i].fileName = fileName
+        if position.isFinite { items[i].position = max(0, position) }
+        if duration.isFinite && duration > 0 { items[i].duration = duration }
+        items[i].lastPlayedAt = Date()
+        save()
+    }
+
+    func toggleFavorite(_ id: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].isFavorite.toggle()
+        save()
+    }
+
+    func addFavorite(magnet: MagnetLink, title: String, sizeBytes: Int64?) {
+        let item = recordPlay(magnet: magnet, title: title, posterURL: nil, sizeBytes: sizeBytes)
+        if !item.isFavorite { toggleFavorite(item.id) }
+    }
+
+    func remove(_ id: String) {
+        items.removeAll { $0.id == id }
+        save()
+    }
+
+    func clearHistory() {
+        items.removeAll { !$0.isFavorite }
+        save()
+    }
+
+    func addRecentSearch(_ q: String) {
+        let t = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        recentSearches.removeAll { $0.caseInsensitiveCompare(t) == .orderedSame }
+        recentSearches.insert(t, at: 0)
+        recentSearches = Array(recentSearches.prefix(8))
+        save()
+    }
+
+    func clearRecentSearches() {
+        recentSearches = []
+        save()
+    }
+
+    private func save() {
+        let snap = Snapshot(items: items, recentSearches: recentSearches)
+        if let data = try? JSONEncoder().encode(snap) { try? data.write(to: url, options: .atomic) }
+    }
+}
