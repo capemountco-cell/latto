@@ -19,6 +19,10 @@ enum AppTab: Hashable { case home, browse, library, settings }
 final class AppModel: ObservableObject {
     @Published var tab: AppTab = .home
     @Published var activeStream: StreamRequest?
+    #if os(macOS)
+    /// What the separate player window shows.
+    @Published var playerRequest: StreamRequest?
+    #endif
     @Published var featured: [FeaturedItem] = []
     @Published var toast: String?
     @Published var resolving = false

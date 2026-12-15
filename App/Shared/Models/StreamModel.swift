@@ -10,7 +10,7 @@ final class StreamModel: ObservableObject {
     @Published var stats = TorrentStats()
     @Published var info: TorrentInfo?
     @Published var file: TorrentFile?
-    @Published var playURL: URL?
+    @Published var urls: TorrentEngine.StreamURLs?
     @Published var playerKind: PlayerKind = .native
     @Published var showFilePicker = false
     @Published var errorMessage: String?
@@ -35,6 +35,7 @@ final class StreamModel: ObservableObject {
         library.recordPlay(magnet: request.magnet, title: request.title, posterURL: request.posterURL, sizeBytes: request.sizeBytes)
         let s = TorrentEngine.shared.session(for: request.magnet, preferredFile: request.resumeFile)
         session = s
+        TorrentEngine.shared.hold(s)
         // The engine calls these on the main queue.
         s.onStats = { [weak self] st in MainActor.assumeIsolated { self?.receive(st) } }
         s.onInfo = { [weak self] info in MainActor.assumeIsolated { self?.receive(info) } }
@@ -53,7 +54,7 @@ final class StreamModel: ObservableObject {
         clock = nil
         session?.onStats = nil
         session?.onInfo = nil
-        if let s = session { TorrentEngine.shared.stop(infoHash: s.infoHashHex) }
+        if let s = session { TorrentEngine.shared.release(s) }
         session = nil
     }
 
@@ -76,7 +77,7 @@ final class StreamModel: ObservableObject {
         showFilePicker = false
         guard f.index != file?.index else { return }
         file = f
-        playURL = nil
+        urls = nil
         preparing = false
         playerKind = Self.kind(for: f)
         session?.selectFile(f.index)
@@ -86,6 +87,8 @@ final class StreamModel: ObservableObject {
     static func kind(for f: TorrentFile) -> PlayerKind {
         if UserDefaults.standard.bool(forKey: "preferVLC") && VLCAvailability.isAvailable { return .vlc }
         if MediaKind.isNativelyPlayable(fileName: f.name) { return .native }
+        // MKV is repackaged for the system player (AirPlay, PiP); VLC is the fallback.
+        if HLSRemuxer.isCandidate(fileName: f.name) { return .native }
         return VLCAvailability.isAvailable ? .vlc : .native
     }
 
@@ -96,16 +99,42 @@ final class StreamModel: ObservableObject {
     }
 
     private func prepareIfReady() {
-        guard playURL == nil, !preparing, let session, let file, stats.headReady, stats.selectedFile == file.index else { return }
+        guard urls == nil, !preparing, let session, let file, stats.headReady, stats.selectedFile == file.index else { return }
         preparing = true
+        let kind = playerKind
         Task {
             do {
-                let url = try await TorrentEngine.shared.streamURL(session: session, file: file)
-                if self.file?.index == file.index { self.playURL = url }
+                var result: TorrentEngine.StreamURLs
+                if kind == .native && HLSRemuxer.isCandidate(fileName: file.name) {
+                    do {
+                        result = try await TorrentEngine.shared.hlsURLs(session: session, file: file)
+                    } catch {
+                        // Codecs the system player can't take (DTS, VP9, …): hand the file to VLC.
+                        result = try await TorrentEngine.shared.streamURLs(session: session, file: file)
+                        if self.file?.index == file.index { self.playerKind = VLCAvailability.isAvailable ? .vlc : .native }
+                    }
+                } else {
+                    result = try await TorrentEngine.shared.streamURLs(session: session, file: file)
+                }
+                if self.file?.index == file.index { self.urls = result }
             } catch {
                 self.errorMessage = "Couldn't start the local stream: \(error.localizedDescription)"
             }
             self.preparing = false
+        }
+    }
+
+    /// The system player refused the stream before it started: try VLC with the raw file.
+    func fallbackToVLC() {
+        guard playerKind == .native, VLCAvailability.isAvailable, let session, let file else {
+            if playerKind == .native { errorMessage = "This file's format can't be played." }
+            return
+        }
+        Task {
+            if let direct = try? await TorrentEngine.shared.streamURLs(session: session, file: file), self.file?.index == file.index {
+                self.playerKind = .vlc
+                self.urls = direct
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import LattoCore
 
 struct StreamView: View {
@@ -13,12 +14,9 @@ struct StreamView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let url = model.playURL, let file = model.file {
-                VStack(spacing: 0) {
-                    playerHeader
-                    PlayerContainer(url: url, kind: model.playerKind, resumeAt: model.resumePosition, model: model)
-                        .id(file.index)
-                }
+            if let urls = model.urls, let file = model.file {
+                PlayerContainer(urls: urls, kind: model.playerKind, resumeAt: model.resumePosition, model: model, onClose: close)
+                    .id("\(file.index)-\(model.playerKind)")
             } else if let error = model.errorMessage {
                 errorState(error)
             } else {
@@ -32,40 +30,11 @@ struct StreamView: View {
                 FilePickerSheet(info: info, selected: model.file?.index) { model.choose($0) }
             }
         }
-        #if os(iOS)
-        .statusBarHidden(model.playURL != nil)
-        #endif
     }
 
     private func close() {
         model.stop()
         dismiss()
-    }
-
-    // MARK: Playing
-
-    private var playerHeader: some View {
-        HStack(spacing: 12) {
-            GlassIconButton(systemName: "xmark", label: "Close player") { close() }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(model.file?.name ?? "")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            StatusHUD(items: hudItems(compact: true), live: model.stats.connectedPeers > 0 || model.stats.phase == .complete)
-            if let info = model.info, info.playableFiles.count > 1 {
-                GlassIconButton(systemName: "list.bullet", label: "Choose file") { model.showFilePicker = true }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black)
     }
 
     // MARK: Loading
@@ -166,22 +135,23 @@ struct StreamView: View {
     }
 }
 
-/// Owns the player for one URL and saves the position when it goes away.
+/// Owns the player for one stream and saves the position when it goes away.
 struct PlayerContainer: View {
-    let url: URL
+    let urls: TorrentEngine.StreamURLs
     let kind: PlayerKind
     let resumeAt: Double?
     @ObservedObject var model: StreamModel
+    let onClose: () -> Void
 
     var body: some View {
         switch kind {
         case .native:
-            NativePlayerHost(url: url, resumeAt: resumeAt, model: model)
+            NativePlayerHost(urls: urls, resumeAt: resumeAt, model: model, onClose: onClose)
         case .vlc:
             #if canImport(VLCKitSPM)
-            VLCPlayerHost(url: url, resumeAt: resumeAt, model: model)
+            VLCPlayerHost(url: urls.local, resumeAt: resumeAt, model: model, onClose: onClose)
             #else
-            NativePlayerHost(url: url, resumeAt: resumeAt, model: model)
+            NativePlayerHost(urls: urls, resumeAt: resumeAt, model: model, onClose: onClose)
             #endif
         }
     }
@@ -189,39 +159,76 @@ struct PlayerContainer: View {
 
 struct NativePlayerHost: View {
     @StateObject private var controller: NativePlayerController
-    private let model: StreamModel
+    @ObservedObject private var model: StreamModel
+    private let onClose: () -> Void
 
-    init(url: URL, resumeAt: Double?, model: StreamModel) {
+    init(urls: TorrentEngine.StreamURLs, resumeAt: Double?, model: StreamModel, onClose: @escaping () -> Void) {
         self.model = model
-        _controller = StateObject(wrappedValue: NativePlayerController(url: url, resumeAt: resumeAt) { [weak model] pos, dur in
+        self.onClose = onClose
+        _controller = StateObject(wrappedValue: NativePlayerController(urls: urls, resumeAt: resumeAt, onProgress: { [weak model] pos, dur in
             MainActor.assumeIsolated { model?.savePosition(pos, duration: dur) }
-        })
+        }, onFailure: { [weak model] in
+            MainActor.assumeIsolated { model?.fallbackToVLC() }
+        }))
     }
 
     var body: some View {
-        NativePlayerView(player: controller.player)
-            .ignoresSafeArea(edges: .bottom)
-            .onDisappear {
-                let (pos, dur) = controller.position
-                model.savePosition(pos, duration: dur)
-                controller.teardown()
+        PlayerScreen(controller: controller, title: model.title, subtitle: model.file?.name ?? "",
+                     canChooseFile: (model.info?.playableFiles.count ?? 0) > 1,
+                     onChooseFile: { model.showFilePicker = true },
+                     onClose: onClose) {
+            NativeVideoSurface(controller: controller)
+        } extraButtons: {
+            HStack(spacing: 12) {
+                if controller.isExternal {
+                    Label("On TV", systemImage: "tv").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
+                }
+                #if os(iOS)
+                if AVPictureInPictureController.isPictureInPictureSupported() {
+                    GlassIconButton(systemName: "pip.enter", label: "Picture in Picture") { controller.pip?.startPictureInPicture() }
+                }
+                AirPlayButton()
+                    .frame(width: 44, height: 44)
+                    .background(Material.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
+                    .accessibilityLabel("AirPlay")
+                #else
+                AirPlayButton(player: controller.player)
+                    .frame(width: 44, height: 44)
+                    .background(Material.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
+                    .accessibilityLabel("AirPlay")
+                #endif
             }
+        }
+        .onDisappear { controller.teardown() }
     }
 }
 
 #if canImport(VLCKitSPM)
 struct VLCPlayerHost: View {
     @StateObject private var controller: VLCController
+    @ObservedObject private var model: StreamModel
+    private let onClose: () -> Void
 
-    init(url: URL, resumeAt: Double?, model: StreamModel) {
+    init(url: URL, resumeAt: Double?, model: StreamModel, onClose: @escaping () -> Void) {
+        self.model = model
+        self.onClose = onClose
         _controller = StateObject(wrappedValue: VLCController(url: url, resumeAt: resumeAt) { [weak model] pos, dur in
             MainActor.assumeIsolated { model?.savePosition(pos, duration: dur) }
         })
     }
 
     var body: some View {
-        VLCPlayerView(controller: controller)
-            .onDisappear { controller.teardown() }
+        PlayerScreen(controller: controller, title: model.title, subtitle: model.file?.name ?? "",
+                     canChooseFile: (model.info?.playableFiles.count ?? 0) > 1,
+                     onChooseFile: { model.showFilePicker = true },
+                     onClose: onClose) {
+            VLCSurface(controller: controller)
+        } extraButtons: {
+            EmptyView()
+        }
+        .onDisappear { controller.teardown() }
     }
 }
 #endif

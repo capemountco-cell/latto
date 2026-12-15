@@ -37,11 +37,68 @@ struct LattoApp: App {
             }
         }
         #endif
+
+        #if os(macOS)
+        // The player lives in its own window and opens straight into full screen.
+        Window("Latto Player", id: "player") {
+            PlayerWindow()
+                .environmentObject(model)
+                .environmentObject(model.library)
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 720)
+        #endif
     }
 }
 
+#if os(macOS)
+struct PlayerWindow: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Group {
+            if let req = model.playerRequest {
+                StreamView(request: req)
+                    .id(req.id)
+                    .background(FullScreenOnOpen())
+            } else {
+                Color.black.onAppear { dismiss() }
+            }
+        }
+        .frame(minWidth: 640, minHeight: 360)
+        .background(Color.black)
+        .onDisappear { model.playerRequest = nil }
+    }
+}
+
+/// Puts the hosting window into full screen once it appears.
+struct FullScreenOnOpen: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { WindowWatcher() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class WindowWatcher: NSView {
+        private var done = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, !done else { return }
+            done = true
+            window.backgroundColor = .black
+            window.collectionBehavior.insert(.fullScreenPrimary)
+            DispatchQueue.main.async {
+                if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            }
+        }
+    }
+}
+#endif
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         TabView(selection: $model.tab) {
@@ -67,10 +124,11 @@ struct RootView: View {
             StreamView(request: req).environmentObject(model).environmentObject(model.library)
         }
         #else
-        .sheet(item: $model.activeStream) { req in
-            StreamView(request: req)
-                .environmentObject(model).environmentObject(model.library)
-                .frame(minWidth: 960, minHeight: 600)
+        .onChange(of: model.activeStream) { _, req in
+            guard let req else { return }
+            model.playerRequest = req
+            model.activeStream = nil
+            openWindow(id: "player")
         }
         #endif
         .task { await model.loadFeatured() }

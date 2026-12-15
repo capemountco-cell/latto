@@ -15,6 +15,8 @@ struct SearchField: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.textTertiary)
             TextField("", text: $text, prompt: Text(placeholder).foregroundColor(Theme.textTertiary))
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
                 .font(.system(size: 17))
                 .foregroundStyle(.white)
                 .focused($focused)
@@ -217,6 +219,8 @@ struct MagnetEntrySheet: View {
                     .font(.lattoBody).foregroundStyle(Theme.textTertiary)
             }
             TextField("", text: $text, prompt: Text("magnet:?xt=urn:btih:…").foregroundColor(Theme.textTertiary), axis: .vertical)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
                 .font(.system(size: 15, design: .monospaced))
                 .foregroundStyle(.white)
                 .lineLimit(3...6)

@@ -23,8 +23,6 @@ struct HomeView: View {
                             if !library.recentSearches.isEmpty { recentChips }
                         }
                         if !library.continueWatching.isEmpty { continueShelf }
-                        if !model.featured.isEmpty { featuredShelf }
-                        howItWorks
                         Color.clear.frame(height: 96)
                     }
                     .padding(.horizontal, Theme.pagePadding)
@@ -96,58 +94,6 @@ struct HomeView: View {
             }
             .scrollClipDisabled()
         }
-    }
-
-    private var featuredShelf: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: "Open movies")
-            Text("Free Blender films, the same ones WebTorrent demos. Try one to see streaming in action.")
-                .font(.lattoCaption)
-                .foregroundStyle(Theme.textTertiary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(model.featured) { f in
-                        Button {
-                            if let m = try? MagnetLink(string: f.magnet) {
-                                Haptics.tap()
-                                model.play(magnet: m, title: f.title, posterURL: f.posterURL, sizeBytes: f.sizeBytes)
-                            }
-                        } label: {
-                            PosterCard(title: f.title, subtitle: f.subtitle, posterURL: f.posterURL)
-                        }
-                        .buttonStyle(PressableStyle())
-                    }
-                }
-            }
-            .scrollClipDisabled()
-        }
-    }
-
-    private var howItWorks: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            step("magnifyingglass", "Search", "ext.to, TPB, Torrents-CSV and Nyaa together, best-seeded first.")
-            Divider().overlay(Theme.hairline)
-            step("bolt.fill", "Tap", "Latto connects to peers and fetches the pieces you're about to watch first.")
-            Divider().overlay(Theme.hairline)
-            step("play.fill", "Watch", "Playback starts in seconds. MKV and AVI play too.")
-        }
-        .glassPanel()
-    }
-
-    private func step(_ icon: String, _ title: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.lattoHeadline).foregroundStyle(.white)
-                Text(text).font(.lattoCaption).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
     }
 
     private var footer: some View {

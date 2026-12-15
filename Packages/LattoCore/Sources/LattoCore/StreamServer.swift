@@ -2,9 +2,12 @@
 import Foundation
 import Network
 
-/// A tiny HTTP/1.1 server on 127.0.0.1 that serves torrent files with byte-range
-/// support, so AVPlayer and VLC can stream them while they download.
-/// URLs look like http://127.0.0.1:<port>/stream/<infohash>/<file-index>/<name>.
+/// A tiny HTTP/1.1 server that serves torrent files with byte-range support, so AVPlayer
+/// and VLC can stream them while they download, plus Matroska files repackaged as HLS.
+/// It listens on every interface so an AirPlay receiver on the same Wi-Fi can fetch the
+/// stream; every path starts with a random per-launch token, so nothing is guessable.
+/// URLs look like http://<host>:<port>/<token>/stream/<infohash>/<file-index>/<name>
+/// and http://<host>:<port>/<token>/hls/<infohash>/<file-index>/master.m3u8.
 public final class StreamServer: @unchecked Sendable {
     let queue = DispatchQueue(label: "latto.http", qos: .userInitiated)
     private var listener: NWListener?
@@ -12,6 +15,25 @@ public final class StreamServer: @unchecked Sendable {
     private var startWaiters: [CheckedContinuation<UInt16, Error>] = []
     private var connections: [ObjectIdentifier: HTTPStreamConnection] = [:]
     var resolve: (String) -> TorrentSession? = { _ in nil }
+    /// Random path prefix that every request must carry.
+    public let token: String = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    private var remuxers: [String: HLSRemuxer] = [:]
+    private let remuxLock = NSLock()
+
+    func remuxer(_ key: String) -> HLSRemuxer? {
+        remuxLock.lock(); defer { remuxLock.unlock() }
+        return remuxers[key]
+    }
+
+    func setRemuxer(_ r: HLSRemuxer?, for key: String) {
+        remuxLock.lock(); defer { remuxLock.unlock() }
+        remuxers[key] = r
+    }
+
+    func dropRemuxers(infoHash: String) {
+        remuxLock.lock(); defer { remuxLock.unlock() }
+        remuxers = remuxers.filter { !$0.key.hasPrefix(infoHash + "/") }
+    }
 
     public init() {}
 
@@ -27,7 +49,7 @@ public final class StreamServer: @unchecked Sendable {
 
     private func startListener() {
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.any), port: .any)
         params.allowLocalEndpointReuse = true
         let l: NWListener
         do {
@@ -74,11 +96,39 @@ public final class StreamServer: @unchecked Sendable {
         queue.async { self.connections[ObjectIdentifier(c)] = nil }
     }
 
-    public static func path(infoHash: String, file: TorrentFile) -> String {
+    public func path(infoHash: String, file: TorrentFile) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#;")
         let name = file.name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "file"
-        return "/stream/\(infoHash)/\(file.index)/\(name)"
+        return "/\(token)/stream/\(infoHash)/\(file.index)/\(name)"
+    }
+
+    public func hlsPath(infoHash: String, file: TorrentFile) -> String {
+        "/\(token)/hls/\(infoHash)/\(file.index)/master.m3u8"
+    }
+
+    /// The Wi-Fi or Ethernet IPv4 address other devices on the network can reach.
+    public static func lanAddress() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        var best: (rank: Int, address: String)?
+        var p: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = p {
+            defer { p = cur.pointee.ifa_next }
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
+                  let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: cur.pointee.ifa_name)
+            guard name.hasPrefix("en") else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let address = String(cString: host)
+            if address.hasPrefix("169.254.") { continue }
+            let rank = name == "en0" ? 0 : 1
+            if best == nil || rank < best!.rank { best = (rank, address) }
+        }
+        return best?.address
     }
 }
 
@@ -131,8 +181,14 @@ final class HTTPStreamConnection {
     }
 
     private func handle(_ head: HTTPRequestHead) {
-        let parts = head.path.split(separator: "?").first.map { $0.split(separator: "/").map(String.init) } ?? []
+        var parts = head.path.split(separator: "?").first.map { $0.split(separator: "/").map(String.init) } ?? []
         guard head.method == "GET" || head.method == "HEAD" else { respondError(405); return }
+        guard let srv = server, parts.first == srv.token else { respondError(404); return }
+        parts.removeFirst()
+        if parts.count == 4, parts[0] == "hls", let fileIndex = Int(parts[2]) {
+            handleHLS(hash: parts[1].lowercased(), file: fileIndex, name: parts[3], isHead: head.method == "HEAD")
+            return
+        }
         guard parts.count >= 3, parts[0] == "stream", let fileIndex = Int(parts[2]),
               let session = server?.resolve(parts[1].lowercased()) else { respondError(404); return }
         guard let info = session.currentInfo, fileIndex < info.files.count else { respondError(503); return }
@@ -160,6 +216,40 @@ final class HTTPStreamConnection {
             if isHead || length == 0 { self.finish(); return }
             self.task = Task { [weak self] in
                 await self?.pump(session: session, file: fileIndex, from: start, through: end)
+            }
+        }
+    }
+
+    private func handleHLS(hash: String, file: Int, name: String, isHead: Bool) {
+        guard let remuxer = server?.remuxer("\(hash)/\(file)") else { respondError(404); return }
+        self.task = Task { [weak self] in
+            let body: Data?
+            let type: String
+            do {
+                switch name {
+                case "master.m3u8": body = Data(remuxer.masterPlaylist().utf8); type = "application/vnd.apple.mpegurl"
+                case "video.m3u8": body = Data(remuxer.mediaPlaylist(video: true).utf8); type = "application/vnd.apple.mpegurl"
+                case "audio.m3u8": body = Data(remuxer.mediaPlaylist(video: false).utf8); type = "application/vnd.apple.mpegurl"
+                case "init-v.mp4": body = remuxer.initSegment(video: true); type = "video/mp4"
+                case "init-a.mp4": body = remuxer.initSegment(video: false); type = "audio/mp4"
+                default:
+                    let video = name.hasPrefix("v")
+                    guard name.hasSuffix(".m4s"), let index = Int(name.dropFirst().dropLast(4)) else { body = nil; type = ""; break }
+                    body = video ? try await remuxer.videoSegment(index) : try await remuxer.audioSegment(index)
+                    type = "video/iso.segment"
+                }
+            } catch {
+                self?.server?.queue.async { self?.respondError(503) }
+                return
+            }
+            guard let self else { return }
+            guard let body else { self.server?.queue.async { self.respondError(404) }; return }
+            self.server?.queue.async {
+                self.sendHeader(status: "200 OK", headers: ["Content-Type": type, "Content-Length": "\(body.count)", "Cache-Control": "no-store"]) { [weak self] in
+                    guard let self else { return }
+                    if isHead { self.finish(); return }
+                    self.connection.send(content: body, completion: .contentProcessed { [weak self] _ in self?.finish() })
+                }
             }
         }
     }
