@@ -92,9 +92,9 @@ final class AppModel: ObservableObject {
 
     func show(_ message: String) {
         toast = message
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
-            if toast == message { toast = nil }
+            if self?.toast == message { self?.toast = nil }
         }
     }
 }

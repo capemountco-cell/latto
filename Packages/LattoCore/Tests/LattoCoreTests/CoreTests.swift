@@ -274,6 +274,20 @@ final class PiecePickerTests: XCTestCase {
         XCTAssertEqual(p.claimPieceForWebSeed(now: 2), 1)
     }
 
+    func testPeerBlocksCanCompleteAWebSeedClaim() {
+        let p = makePicker(pieces: 10, pieceLength: 32768)
+        p.windowPieces = 1
+        XCTAssertEqual(p.claimPieceForWebSeed(now: 0), 0)
+        // The web seed is slow; a peer duplicates the urgent piece and finishes it first.
+        let reqs = p.nextRequests(peer: 5, peerHas: { $0 == 0 }, max: 4, now: 10)
+        XCTAssertEqual(reqs.map(\.piece), [0, 0])
+        XCTAssertNil(p.blockReceived(piece: 0, begin: 0, data: Data(repeating: 1, count: 16384)))
+        XCTAssertEqual(p.blockReceived(piece: 0, begin: 16384, data: Data(repeating: 2, count: 16384))?.count, 32768)
+        p.pieceVerified(0)
+        // The late web-seed result is then ignored.
+        XCTAssertFalse(p.webSeedFinished(piece: 0))
+    }
+
     func testMemoryBudgetLimitsInFlight() {
         let p = PiecePicker(pieceCount: 1000, pieceLength: 4 * 1024 * 1024, totalLength: 4_000 * 1024 * 1024, memoryBudget: 16 * 1024 * 1024)
         p.windowPieces = 1

@@ -41,7 +41,7 @@ final class StreamModel: ObservableObject {
         if let known = s.currentInfo { receive(known) }
         startedAt = Date()
         clock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 self.elapsed = Date().timeIntervalSince(self.startedAt)
             }

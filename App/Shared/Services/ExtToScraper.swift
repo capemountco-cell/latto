@@ -41,22 +41,22 @@ final class ExtToScraper: NSObject, WKNavigationDelegate {
         var c = URLComponents(url: Config.extToBase.appendingPathComponent("search/"), resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "q", value: query)]
         try await load(c.url!)
-        let rows: [ScrapedRow] = try await poll { [weak self] in
+        let rows: [ScrapedRow]? = try await poll { [weak self] () async throws -> [ScrapedRow]? in
             guard let self else { return nil }
             let json = try await self.evaluate(Self.extractRowsJS)
             guard let data = json.data(using: .utf8), let rows = try? JSONDecoder().decode([ScrapedRow].self, from: data), !rows.isEmpty else { return nil }
             return rows
-        } emptyAfterReady: { [] }
-        return rows
+        }
+        return rows ?? []
     }
 
     func resolveMagnet(detailPage url: URL) async throws -> MagnetLink {
         try await load(url)
-        let magnet: MagnetLink? = try await poll { [weak self] in
+        let magnet: MagnetLink? = try await poll { [weak self] () async throws -> MagnetLink? in
             guard let self else { return nil }
             let html = try await self.evaluate("document.documentElement.outerHTML")
-            return MagnetExtractor.magnets(in: html).lazy.compactMap { try? MagnetLink(string: $0) }.first
-        } emptyAfterReady: { nil }
+            return MagnetExtractor.magnets(in: html).compactMap { try? MagnetLink(string: $0) }.first
+        }
         guard let magnet else { throw ScrapeError.noMagnet }
         return magnet
     }
@@ -74,8 +74,9 @@ final class ExtToScraper: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Re-runs `attempt` every 0.75 s until it yields a value, the page settles with nothing, or 18 s pass.
-    private func poll<T>(_ attempt: @escaping () async throws -> T?, emptyAfterReady: () -> T) async throws -> T {
+    /// Re-runs `attempt` every 0.75 s until it yields a value (returned), the page settles
+    /// with nothing (nil), or 18 s pass (throws).
+    private func poll<T>(_ attempt: @escaping () async throws -> T?) async throws -> T? {
         let deadline = Date().addingTimeInterval(18)
         var settledChecks = 0
         while Date() < deadline {
@@ -84,7 +85,7 @@ final class ExtToScraper: NSObject, WKNavigationDelegate {
             if !challenged {
                 if let v = try await attempt() { return v }
                 settledChecks += 1
-                if settledChecks >= 6 { return emptyAfterReady() }
+                if settledChecks >= 6 { return nil }
             }
             try await Task.sleep(nanoseconds: 750_000_000)
         }

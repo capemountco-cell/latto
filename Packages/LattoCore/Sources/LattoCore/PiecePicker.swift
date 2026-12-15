@@ -170,6 +170,8 @@ public final class PiecePicker {
         let b = begin / PiecePicker.blockSize
         guard b < entry.blocks.count, data.count == blockLength(piece: piece, block: b) else { return nil }
         if entry.blocks[b] == .done { return nil }
+        // A web-seed claim has no buffer until a peer's end-game duplicate lands in it.
+        if entry.buffer.isEmpty { entry.buffer = [UInt8](repeating: 0, count: pieceSize(piece)) }
         data.withUnsafeBytes { raw in
             entry.buffer.withUnsafeMutableBytes { dst in
                 dst.baseAddress!.advanced(by: begin).copyMemory(from: raw.baseAddress!, byteCount: data.count)

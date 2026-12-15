@@ -85,13 +85,14 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     private func fetchTorrent(_ url: URL) {
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             var req = URLRequest(url: url, timeoutInterval: 20)
             req.setValue(BrowserIdentity.userAgent, forHTTPHeaderField: "User-Agent")
-            let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+            let cookies = await self.webView.configuration.websiteDataStore.httpCookieStore.allCookies()
             let header = HTTPCookie.requestHeaderFields(with: cookies.filter { url.host?.hasSuffix($0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) == true })
             for (k, v) in header { req.setValue(v, forHTTPHeaderField: k) }
-            if let (data, _) = try? await URLSession.shared.data(for: req) { onTorrentData?(data, url) }
+            if let (data, _) = try? await URLSession.shared.data(for: req) { self.onTorrentData?(data, url) }
         }
     }
 }

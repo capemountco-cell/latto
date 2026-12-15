@@ -215,7 +215,7 @@ struct VLCPlayerHost: View {
 
     init(url: URL, resumeAt: Double?, model: StreamModel) {
         _controller = StateObject(wrappedValue: VLCController(url: url, resumeAt: resumeAt) { [weak model] pos, dur in
-            DispatchQueue.main.async { model?.savePosition(pos, duration: dur) }
+            MainActor.assumeIsolated { model?.savePosition(pos, duration: dur) }
         })
     }
 
