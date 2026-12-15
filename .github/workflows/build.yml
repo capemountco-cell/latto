@@ -3,7 +3,6 @@ name: Build & Test
 on:
   push:
     branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +11,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel image: the arm64 macOS pool is capacity-constrained and never picked this job up.
+    runs-on: macos-15-intel
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
