@@ -136,7 +136,7 @@ struct BrowseView: View {
                     }
                     Spacer()
                     GlassIconButton(systemName: browser.isLoading ? "xmark" : "arrow.clockwise", label: browser.isLoading ? "Stop" : "Reload") {
-                        browser.isLoading ? browser.webView.stopLoading() : browser.webView.reload()
+                        if browser.isLoading { browser.webView.stopLoading() } else { _ = browser.webView.reload() }
                     }
                     GlassIconButton(systemName: "house", label: "ext.to home") { browser.home() }
                 }
