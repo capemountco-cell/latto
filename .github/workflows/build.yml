@@ -28,6 +28,14 @@ jobs:
           LATTO_NETWORK_TESTS: "1"
         run: swift test
 
+      - name: Swarm diagnostic (peers only, does not block the build)
+        working-directory: Packages/LattoCore
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          LATTO_SWARM_TEST: "1"
+        run: swift test --filter SwarmDiagnosticTests 2>&1 | grep -E "\\[swarm\\]|error|passed|failed|skipped"
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
