@@ -9,6 +9,12 @@ struct HomeView: View {
     @State private var query = ""
     @State private var path: [SearchQuery] = []
     @State private var showMagnetSheet = false
+    @StateObject private var clipboard = ClipboardMagnet()
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    /// The Mac app stays visible while you copy in a browser, so check now and then.
+    private let clipTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    #endif
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -31,7 +37,9 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                footer
+                if clipboard.available {
+                    footer.transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .navigationDestination(for: SearchQuery.self) { q in
                 SearchResultsView(initialQuery: q.text)
@@ -40,6 +48,15 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .sheet(isPresented: $showMagnetSheet) { MagnetEntrySheet() }
+            .animation(.easeOut(duration: 0.2), value: clipboard.available)
+            .onAppear { clipboard.refresh() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { clipboard.refresh() } }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in clipboard.refresh() }
+            #else
+            .onReceive(clipTimer) { _ in clipboard.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in clipboard.refresh() }
+            #endif
             .task {
                 // Test hook: LATTO_AUTOSEARCH opens a search at launch (used by CI screenshots).
                 if let q = ProcessInfo.processInfo.environment["LATTO_AUTOSEARCH"], path.isEmpty {
@@ -107,12 +124,8 @@ struct HomeView: View {
             LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom).frame(height: 28)
             Button {
                 Haptics.tap()
-                #if os(iOS)
-                let clip = UIPasteboard.general.string
-                #else
-                let clip = NSPasteboard.general.string(forType: .string)
-                #endif
-                if !model.openPasted(clip) { showMagnetSheet = true }
+                if let magnet = clipboard.take(), model.openPasted(magnet) { return }
+                model.show("The clipboard doesn't have a magnet link")
             } label: {
                 Label("Paste magnet link", systemImage: "doc.on.clipboard")
             }

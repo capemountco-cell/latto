@@ -360,7 +360,8 @@ struct MagnetEntrySheet: View {
         .presentationCornerRadius(Theme.sheetRadius)
         .onAppear {
             #if os(iOS)
-            if let s = UIPasteboard.general.string, MagnetLink.parse(userInput: s) != nil { text = s }
+            // Only read when there's text: reading makes iOS ask "Allow Paste?".
+            if UIPasteboard.general.hasStrings, let s = UIPasteboard.general.string, MagnetLink.parse(userInput: s) != nil { text = s }
             #else
             if let s = NSPasteboard.general.string(forType: .string), MagnetLink.parse(userInput: s) != nil { text = s }
             #endif
