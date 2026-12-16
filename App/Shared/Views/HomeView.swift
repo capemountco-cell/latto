@@ -21,9 +21,8 @@ struct HomeView: View {
             ZStack(alignment: .bottom) {
                 AuroraBackdrop()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 32) {
+                    VStack(alignment: .leading, spacing: 24) {
                         header
-                        hero
                         VStack(alignment: .leading, spacing: 14) {
                             SearchField(text: $query, onSubmit: submit)
                             if !library.recentSearches.isEmpty { recentChips }
@@ -71,23 +70,6 @@ struct HomeView: View {
             Wordmark()
             Spacer()
             GlassIconButton(systemName: "link", label: "Stream a magnet link") { showMagnetSheet = true }
-        }
-    }
-
-    private var hero: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Eyebrow(text: "No plugins · No installs")
-            (Text("Stream any\ntorrent in\n") + Text("one tap.").foregroundColor(.white.opacity(0.7)))
-                .font(.lattoHero)
-                .tracking(-0.8)
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.6), radius: 20, y: 2)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Search every source at once, tap a result, and it starts playing while it downloads.")
-                .font(.lattoBody)
-                .lineSpacing(3)
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(maxWidth: 340, alignment: .leading)
         }
     }
 
