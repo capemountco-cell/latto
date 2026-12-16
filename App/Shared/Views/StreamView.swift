@@ -6,6 +6,7 @@ struct StreamView: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: StreamModel
+    @State private var pendingStop: DispatchWorkItem?
 
     init(request: StreamRequest) {
         _model = StateObject(wrappedValue: StreamModel(request: request))
@@ -23,8 +24,22 @@ struct StreamView: View {
                 loadingState
             }
         }
-        .onAppear { DebugLog.log("StreamView appear"); model.start(library: library) }
-        .onDisappear { DebugLog.log("StreamView disappear"); model.stop() }
+        .onAppear {
+            DebugLog.log("StreamView appear")
+            pendingStop?.cancel()
+            pendingStop = nil
+            model.start(library: library)
+        }
+        .onDisappear {
+            // Stop a moment later, not at once: a view that is only being moved
+            // (into full screen, or re-laid out) disappears and appears again, and
+            // stopping straight away tore the stream down under the player.
+            DebugLog.log("StreamView disappear")
+            let m = model
+            let work = DispatchWorkItem { m.stop() }
+            pendingStop = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        }
         .sheet(isPresented: $model.showFilePicker) {
             if let info = model.info {
                 FilePickerSheet(info: info, selected: model.file?.index) { model.choose($0) }

@@ -67,29 +67,37 @@ struct PlayerWindow: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Group {
+        ZStack {
+            Color.black
             if let req = model.playerRequest {
                 StreamView(request: req)
                     .onAppear { DebugLog.log("PlayerWindow content appear") }
                     .id(req.id)
-                    .background(FullScreenOnOpen())
-            } else {
-                Color.black.onAppear { DebugLog.log("PlayerWindow empty -> dismiss"); dismiss() }
             }
         }
         .frame(minWidth: 640, minHeight: 360)
         .background(Color.black)
-        .onDisappear { DebugLog.log("PlayerWindow disappear"); model.playerRequest = nil }
+        // The request is cleared only when the window really closes. SwiftUI can
+        // send onDisappear while the window animates into full screen, and clearing
+        // the request then closed the player a moment after it opened.
+        .background(FullScreenOnOpen(onClose: { model.playerRequest = nil }))
+        .task {
+            // A player window restored at launch, with nothing to play, closes itself.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if model.playerRequest == nil { DebugLog.log("PlayerWindow empty -> dismiss"); dismiss() }
+        }
     }
 }
 
 /// Puts the hosting window into full screen once it appears.
 struct FullScreenOnOpen: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { WindowWatcher() }
+    var onClose: () -> Void = {}
+    func makeNSView(context: Context) -> NSView { let v = WindowWatcher(); v.onClose = onClose; return v }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     final class WindowWatcher: NSView {
         private var done = false
+        var onClose: () -> Void = {}
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, !done else { return }
@@ -97,7 +105,10 @@ struct FullScreenOnOpen: NSViewRepresentable {
             window.backgroundColor = .black
             window.collectionBehavior.insert(.fullScreenPrimary)
             DebugLog.log("player window attached; going full screen")
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in DebugLog.log("player NSWindow willClose") }
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                DebugLog.log("player NSWindow willClose")
+                self?.onClose()
+            }
             NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in DebugLog.log("player NSWindow didEnterFullScreen") }
             DispatchQueue.main.async {
                 if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }

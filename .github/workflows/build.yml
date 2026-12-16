@@ -11,8 +11,8 @@ concurrency:
 
 jobs:
   build:
-    # Intel image: the arm64 macOS pool is capacity-constrained and never picked this job up.
-    runs-on: macos-15-intel
+    # Apple-silicon image (the Intel pool stopped picking jobs up).
+    runs-on: macos-15
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
