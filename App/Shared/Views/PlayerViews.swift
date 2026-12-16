@@ -96,7 +96,10 @@ final class NativePlayerController: PlaybackControlling {
         }
         player.publisher(for: \.timeControlStatus)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refresh() }
+            .sink { [weak self] st in
+                DebugLog.log("timeControlStatus \(st.rawValue) reason=\(self?.player.reasonForWaitingToPlay?.rawValue ?? "-")")
+                self?.refresh()
+            }
             .store(in: &bag)
         // AirPlay receivers fetch the stream themselves, so hand them the Wi-Fi address.
         player.publisher(for: \.isExternalPlaybackActive)
@@ -112,6 +115,7 @@ final class NativePlayerController: PlaybackControlling {
         item.publisher(for: \.status)
             .receive(on: RunLoop.main)
             .sink { [weak self, weak item] status in
+                DebugLog.log("item status \(status.rawValue) \(item?.error.map { "\($0)" } ?? "")")
                 guard let self, let item, status == .failed else { return }
                 self.itemFailed(item)
             }
@@ -138,6 +142,7 @@ final class NativePlayerController: PlaybackControlling {
     /// Mid-film (a Wi-Fi blip, the TV timing out on a slow piece): reopen at the same
     /// spot, up to three times a minute, instead of dropping AirPlay.
     private func itemFailed(_ item: AVPlayerItem) {
+        DebugLog.log("itemFailed started=\(startedPlaying) error=\(item.error.map { "\($0)" } ?? "-")")
         // Each failed item is handled once (status and the end-time notice can both fire).
         guard item === player.currentItem else { return }
         if !startedPlaying {
@@ -256,6 +261,7 @@ final class NativePlayerController: PlaybackControlling {
     }
 
     func teardown() {
+        DebugLog.log("native teardown at \(seconds)")
         onProgress(seconds, duration)
         if let o = timeObserver { player.removeTimeObserver(o) }
         timeObserver = nil

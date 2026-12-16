@@ -70,15 +70,16 @@ struct PlayerWindow: View {
         Group {
             if let req = model.playerRequest {
                 StreamView(request: req)
+                    .onAppear { DebugLog.log("PlayerWindow content appear") }
                     .id(req.id)
                     .background(FullScreenOnOpen())
             } else {
-                Color.black.onAppear { dismiss() }
+                Color.black.onAppear { DebugLog.log("PlayerWindow empty -> dismiss"); dismiss() }
             }
         }
         .frame(minWidth: 640, minHeight: 360)
         .background(Color.black)
-        .onDisappear { model.playerRequest = nil }
+        .onDisappear { DebugLog.log("PlayerWindow disappear"); model.playerRequest = nil }
     }
 }
 
@@ -95,6 +96,9 @@ struct FullScreenOnOpen: NSViewRepresentable {
             done = true
             window.backgroundColor = .black
             window.collectionBehavior.insert(.fullScreenPrimary)
+            DebugLog.log("player window attached; going full screen")
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in DebugLog.log("player NSWindow willClose") }
+            NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in DebugLog.log("player NSWindow didEnterFullScreen") }
             DispatchQueue.main.async {
                 if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
             }
@@ -135,12 +139,18 @@ struct RootView: View {
         #else
         .onChange(of: model.activeStream) { _, req in
             guard let req else { return }
+            DebugLog.log("activeStream -> open player window")
             model.playerRequest = req
             model.activeStream = nil
             openWindow(id: "player")
         }
         #endif
         .task {
+            if let auto = ProcessInfo.processInfo.environment["LATTO_AUTOPLAY"] {
+                DebugLog.log("autoplay requested")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                _ = model.openPasted(auto)
+            }
             await model.loadFeatured()
             await model.library.fillMissingPosters()
         }

@@ -66,6 +66,7 @@ final class StreamModel: ObservableObject {
     }
 
     func stop() {
+        DebugLog.log("StreamModel stop")
         clock?.invalidate()
         clock = nil
         session?.onStats = nil
@@ -76,6 +77,7 @@ final class StreamModel: ObservableObject {
 
     private func receive(_ info: TorrentInfo) {
         guard self.info == nil else { return }
+        DebugLog.log("info \(info.name) files=\(info.files.count)")
         self.info = info
         library?.updateTitle(request.magnet.infoHashHex, title: info.name)
         let playable = info.playableFiles
@@ -90,6 +92,7 @@ final class StreamModel: ObservableObject {
     }
 
     func choose(_ f: TorrentFile) {
+        DebugLog.log("choose \(f.name)")
         showFilePicker = false
         guard f.index != file?.index else { return }
         file = f
@@ -139,6 +142,9 @@ final class StreamModel: ObservableObject {
     }
 
     private func receive(_ s: TorrentStats) {
+        if DebugLog.enabled, s.phase != stats.phase || s.connectedPeers != stats.connectedPeers || s.headReady != stats.headReady {
+            DebugLog.log("stats phase=\(s.phase) peers=\(s.connectedPeers)/\(s.knownPeers) head=\(s.headReady) rate=\(Int(s.downloadRate))")
+        }
         stats = s
         let fresh = LoadingProgress(stats: s, fileChosen: file != nil && s.selectedFile == file?.index)
         loading = fresh.atLeast(loading)
@@ -157,6 +163,7 @@ final class StreamModel: ObservableObject {
                     do {
                         result = try await TorrentEngine.shared.hlsURLs(session: session, file: file)
                     } catch {
+                        DebugLog.log("hls failed \(error)")
                         self.compatReason = Self.describe(error)
                         // Codecs the system player can't take (DTS, VP9, …): hand the file to VLC.
                         result = try await TorrentEngine.shared.streamURLs(session: session, file: file)
@@ -165,8 +172,10 @@ final class StreamModel: ObservableObject {
                 } else {
                     result = try await TorrentEngine.shared.streamURLs(session: session, file: file)
                 }
+                DebugLog.log("urls ready kind=\(self.playerKind) local=\(result.local)")
                 if self.file?.index == file.index { self.urls = result }
             } catch {
+                DebugLog.log("stream start error \(error)")
                 self.errorMessage = "Couldn't start the local stream: \(error.localizedDescription)"
             }
             self.preparing = false
@@ -186,6 +195,7 @@ final class StreamModel: ObservableObject {
 
     /// The system player refused the stream before it started: try VLC with the raw file.
     func fallbackToVLC() {
+        DebugLog.log("fallbackToVLC")
         if compatReason == nil { compatReason = "Apple's player couldn't open this file" }
         guard playerKind == .native, VLCAvailability.isAvailable, let session, let file else {
             if playerKind == .native { errorMessage = "This file's format can't be played." }

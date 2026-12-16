@@ -40,6 +40,7 @@ final class AppModel: ObservableObject {
     }
 
     func play(magnet: MagnetLink, title: String? = nil, posterURL: String? = nil, sizeBytes: Int64? = nil) {
+        DebugLog.log("play \(magnet.infoHashHex.prefix(8)) \(title ?? magnet.displayName ?? "")")
         let saved = library.item(magnet.infoHashHex)
         let name = title ?? saved?.title ?? magnet.displayName ?? "Torrent \(magnet.infoHashHex.prefix(8))"
         activeStream = StreamRequest(magnet: magnet, title: name, posterURL: posterURL ?? saved?.posterURL, sizeBytes: sizeBytes ?? saved?.sizeBytes,

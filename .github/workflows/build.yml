@@ -103,3 +103,32 @@ jobs:
           name: Latto-macOS-dmg
           path: dist/Latto.dmg
           if-no-files-found: error
+
+      # Plays a public test film in the real Mac app and records what happens:
+      # an event log (player window, full screen, stream start/stop, player status)
+      # and screenshots. Diagnostic only; it can't fail the build.
+      - name: Mac play-through (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          APP="build/mac/Build/Products/Release/Latto.app"
+          mkdir -p playthrough
+          export LATTO_DEBUG_LOG="$PWD/playthrough/events.log"
+          export LATTO_AUTOPLAY='magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
+          "$APP/Contents/MacOS/Latto" > playthrough/stdout.txt 2>&1 &
+          PID=$!
+          for t in 6 12 20 35 60; do
+            sleep $(( t - ${last:-0} )); last=$t
+            screencapture -x "playthrough/shot-${t}s.png" || true
+          done
+          kill $PID 2>/dev/null || true
+          echo "----- events -----"; cat playthrough/events.log || echo "(no log)"
+          echo "----- stdout (tail) -----"; tail -n 40 playthrough/stdout.txt || true
+
+      - name: Upload play-through
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Latto-macOS-playthrough
+          path: playthrough
+          if-no-files-found: ignore

@@ -23,8 +23,8 @@ struct StreamView: View {
                 loadingState
             }
         }
-        .onAppear { model.start(library: library) }
-        .onDisappear { model.stop() }
+        .onAppear { DebugLog.log("StreamView appear"); model.start(library: library) }
+        .onDisappear { DebugLog.log("StreamView disappear"); model.stop() }
         .sheet(isPresented: $model.showFilePicker) {
             if let info = model.info {
                 FilePickerSheet(info: info, selected: model.file?.index) { model.choose($0) }
@@ -33,6 +33,7 @@ struct StreamView: View {
     }
 
     private func close() {
+        DebugLog.log("StreamView close()")
         model.stop()
         dismiss()
     }
