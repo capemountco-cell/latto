@@ -119,12 +119,18 @@ struct PosterImage: View {
 /// One search result.
 struct ResultRow: View {
     let result: SearchResult
+    var isBestMatch = false
     let onPlay: () -> Void
 
     var body: some View {
         Button(action: onPlay) {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 10) {
+                    if isBestMatch {
+                        Label("Best match", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
                     Text(result.name)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)

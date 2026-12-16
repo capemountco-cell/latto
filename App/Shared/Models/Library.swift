@@ -14,6 +14,8 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     var addedAt: Date = Date()
     var lastPlayedAt: Date = Date()
     var isFavorite = false
+    /// When it was added to favorites (nil for favorites saved before this was tracked).
+    var favoritedAt: Date?
 
     var progress: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isInProgress: Bool { position > 15 && (duration == 0 || position < duration - 60) }
@@ -46,7 +48,11 @@ final class LibraryStore: ObservableObject {
     }
 
     var continueWatching: [LibraryItem] { items.filter(\.isInProgress).sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
-    var favorites: [LibraryItem] { items.filter(\.isFavorite).sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
+    /// Newest first: by when it was favorited or last played, whichever is later,
+    /// so something just saved (and not yet watched) shows at the top.
+    var favorites: [LibraryItem] {
+        items.filter(\.isFavorite).sorted { max($0.favoritedAt ?? .distantPast, $0.lastPlayedAt) > max($1.favoritedAt ?? .distantPast, $1.lastPlayedAt) }
+    }
     var history: [LibraryItem] { items.sorted { $0.lastPlayedAt > $1.lastPlayedAt } }
 
     func item(_ id: String) -> LibraryItem? { items.first { $0.id == id } }
@@ -86,6 +92,7 @@ final class LibraryStore: ObservableObject {
     func toggleFavorite(_ id: String) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].isFavorite.toggle()
+        items[i].favoritedAt = items[i].isFavorite ? Date() : nil
         save()
     }
 

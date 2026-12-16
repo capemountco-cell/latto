@@ -28,6 +28,7 @@ const TRACKERS = [
 ];
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_VERSION = "v2:"; // bump when filtering changes so old cached lists aren't served
 const UA = "Mozilla/5.0 (Latto search; +https://github.com)";
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -52,7 +53,7 @@ async function fetchText(url: string, timeoutMs = 8000): Promise<string> {
 }
 
 async function torrentsCsv(q: string): Promise<Result[]> {
-  const txt = await fetchText(`https://torrents-csv.com/service/search?q=${encodeURIComponent(q)}&size=40`);
+  const txt = await fetchText(`https://torrents-csv.com/service/search?q=${encodeURIComponent(q)}&size=60`);
   const json = JSON.parse(txt);
   return (json.torrents ?? []).map((t: any) => ({
     infoHash: String(t.infohash).toLowerCase(),
@@ -123,10 +124,14 @@ async function nyaa(q: string): Promise<Result[]> {
   }).filter((r) => /^[0-9a-f]{40}$/.test(r.infoHash));
 }
 
+// Never streamable, and in torrent search usually malware bait ("Show S01E08 1080p.exe").
+const JUNK = /\.(exe|scr|bat|cmd|msi|lnk|apk|dmg|pkg|zip|rar|7z|iso|js|vbs)\s*$|password|keygen|crack/i;
+
 export function merge(lists: Result[][]): Result[] {
   const byHash = new Map<string, Result>();
   for (const list of lists) {
     for (const r of list) {
+      if (JUNK.test(r.name)) continue;
       const prev = byHash.get(r.infoHash);
       if (!prev) byHash.set(r.infoHash, r);
       else if (r.seeders > prev.seeders) byHash.set(r.infoHash, { ...r, source: `${prev.source}, ${r.source}` });
@@ -143,7 +148,7 @@ Deno.serve(async (req) => {
   if (q.length < 2) {
     return Response.json({ error: "Query must be at least 2 characters." }, { status: 400, headers: cors });
   }
-  const key = q.toLowerCase().replace(/\s+/g, " ");
+  const key = CACHE_VERSION + q.toLowerCase().replace(/\s+/g, " ");
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
   const { data: cached } = await supabase

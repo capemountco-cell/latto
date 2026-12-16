@@ -43,6 +43,17 @@ enum FeaturedService {
 struct SearchOutcome {
     var results: [SearchResult]
     var errors: [String]
+    /// What the query was understood as ("Latest episode of VisionQuest: S01E08 Forever").
+    var answer: SearchAnswer? = nil
+    /// Results that are exactly what was asked for (the right episode, the season pack).
+    var exactIDs: Set<String> = []
+}
+
+struct SearchAnswer: Equatable {
+    var heading: String
+    var title: String
+    var detail: String
+    var posterURL: String?
 }
 
 /// Searches every enabled source at once: the Supabase aggregator (Torrents-CSV, TPB, Nyaa)
@@ -53,17 +64,108 @@ final class SearchService {
 
     func isEnabled(_ s: SourceID) -> Bool { defaults.object(forKey: s.settingsKey) as? Bool ?? true }
 
+    /// Understands the request ("vision quest latest episode"), looks the show up on TVMaze
+    /// for its official name and latest aired episode, asks every source with the right
+    /// words, then ranks by how well each result answers the question.
     func search(_ query: String) async -> SearchOutcome {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q.count >= 2 else { return SearchOutcome(results: [], errors: ["Type at least two characters."]) }
+        let intent = SearchIntent.parse(q)
+        let title = intent.title.isEmpty ? q : intent.title
+
+        var show: TVShowInfo?
+        if intent.kind != .movie {
+            show = await Self.lookUpShow(title)
+        }
+        var target: (season: Int, episode: Int?)?
+        var answer: SearchAnswer?
+        if let show {
+            if intent.wantsLatest, let ep = show.latestAired, let n = ep.number {
+                target = (ep.season, n)
+                answer = SearchAnswer(heading: "Latest episode", title: "\(show.name) · \(SearchPlan.code(season: ep.season, episode: n))",
+                                      detail: Self.episodeLine(ep, upcoming: show.upcoming), posterURL: show.image?.medium)
+            } else if let e = intent.episode {
+                let season = intent.season ?? show.latestAired?.season ?? 1
+                target = (season, e)
+                answer = SearchAnswer(heading: "Episode", title: "\(show.name) · \(SearchPlan.code(season: season, episode: e))",
+                                      detail: "Showing this episode first, then season packs that include it.", posterURL: show.image?.medium)
+            } else if let season = intent.season ?? (intent.wantsSeasonPack ? show.latestAired?.season : nil) {
+                target = (season, nil)
+                answer = SearchAnswer(heading: "Full season", title: "\(show.name) · Season \(season)",
+                                      detail: "Season packs first.", posterURL: show.image?.medium)
+            }
+        } else if let e = intent.episode {
+            target = (intent.season ?? 1, e)
+        } else if let season = intent.season {
+            target = (season, nil)
+        }
+        if intent.wantsLatest && target == nil {
+            answer = SearchAnswer(heading: "Latest episode", title: title.capitalized,
+                                  detail: "Couldn't find this show's episode list, so the newest uploads are shown first.", posterURL: nil)
+        }
+
+        let queries = SearchPlan.queries(intent: intent, officialTitle: show?.name, target: target)
         let serverSources = Set([SourceID.torrentsCSV, .tpb, .nyaa].filter(isEnabled).map(\.rawValue))
         let useExt = isEnabled(.extTo)
 
-        async let server = Self.serverSearch(q, allowed: serverSources)
-        async let ext = extSearch(q, enabled: useExt)
-        let a = await server
+        // Every query to the aggregator at once; ext.to (a web view) gets the most specific one.
+        async let serverLists: [SearchOutcome] = withTaskGroup(of: (Int, SearchOutcome).self) { group in
+            for (i, sq) in queries.enumerated() { group.addTask { (i, await Self.serverSearch(sq, allowed: serverSources)) } }
+            var out = [SearchOutcome](repeating: SearchOutcome(results: [], errors: []), count: queries.count)
+            for await (i, o) in group { out[i] = o }
+            return out
+        }
+        async let ext = extSearch(queries.first ?? q, enabled: useExt)
+        let lists = await serverLists
         let b = await ext
-        return SearchOutcome(results: SearchMerge.merge([a.results, b.results]), errors: a.errors + b.errors)
+        let merged = SearchMerge.merge(lists.map(\.results) + [b.results])
+        var errors: [String] = []
+        for e in lists.flatMap(\.errors) + b.errors where !errors.contains(e) { errors.append(e) }
+
+        var titles = [title]
+        if let name = show?.name { titles.append(name) }
+        var ranked = SearchRanker.rank(merged, intent: intent, titles: titles, target: target)
+        if intent.wantsLatest && target == nil {
+            ranked.sort { ($0.result.addedUnix ?? 0) > ($1.result.addedUnix ?? 0) }
+        }
+        let results: [SearchResult]
+        if ranked.isEmpty {
+            // Nothing matched the title: show what came back rather than an empty page, minus the dangerous files.
+            results = merged.filter { !SearchRanker.isJunk($0.name) }
+            if !results.isEmpty { errors.append("None of these clearly match “\(title)”. Check the spelling.") }
+        } else {
+            results = ranked.map(\.result)
+        }
+        return SearchOutcome(results: results, errors: errors, answer: answer,
+                             exactIDs: Set(ranked.filter(\.exact).map(\.result.id)))
+    }
+
+    /// TVMaze is free and keyless. Only trusted when its name is the same title, so a
+    /// movie name doesn't get swapped for some similarly named show.
+    nonisolated static func lookUpShow(_ title: String) async -> TVShowInfo? {
+        var req = URLRequest(url: TVShowInfo.searchURL(title), timeoutInterval: 6)
+        req.setValue("Latto", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let show = try? JSONDecoder().decode(TVShowInfo.self, from: data) else { return nil }
+        func key(_ s: String) -> String {
+            var c = SearchRanker.compact(s)
+            if c.hasPrefix("the") && c.count > 5 { c.removeFirst(3) }
+            return c
+        }
+        return key(show.name) == key(title) ? show : nil
+    }
+
+    nonisolated static func episodeLine(_ ep: TVShowInfo.Episode, upcoming: TVShowInfo.Episode?) -> String {
+        var parts: [String] = []
+        if let n = ep.name, !n.isEmpty { parts.append("“\(n)”") }
+        if let d = ep.airdate, let date = ISO8601DateFormatter.dayOnly.date(from: d) {
+            parts.append("aired " + date.formatted(.dateTime.day().month(.abbreviated).year()))
+        }
+        if let next = upcoming, let n = next.number, let d = next.airdate, let date = ISO8601DateFormatter.dayOnly.date(from: d) {
+            parts.append("next: \(SearchPlan.code(season: next.season, episode: n)) on " + date.formatted(.dateTime.day().month(.abbreviated)))
+        }
+        return parts.joined(separator: " · ")
     }
 
     nonisolated static func serverSearch(_ q: String, allowed: Set<String>) async -> SearchOutcome {
@@ -100,4 +202,13 @@ final class SearchService {
             return SearchOutcome(results: [], errors: ["ext.to: \(error.localizedDescription)"])
         }
     }
+}
+
+extension ISO8601DateFormatter {
+    /// "2026-11-10"
+    static let dayOnly: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate]
+        return f
+    }()
 }

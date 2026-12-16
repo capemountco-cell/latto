@@ -7,7 +7,7 @@ enum ResultFilter: String, CaseIterable, Identifiable {
 }
 
 enum ResultSort: String, CaseIterable, Identifiable {
-    case seeders = "Most seeders", size = "Largest", smallest = "Smallest", newest = "Newest"
+    case relevance = "Best match", seeders = "Most seeders", size = "Largest", smallest = "Smallest", newest = "Newest"
     var id: String { rawValue }
 }
 
@@ -21,7 +21,9 @@ struct SearchResultsView: View {
     @State private var errors: [String] = []
     @State private var loading = false
     @State private var filter: ResultFilter = .all
-    @State private var sort: ResultSort = .seeders
+    @State private var sort: ResultSort = .relevance
+    @State private var answer: SearchAnswer?
+    @State private var exactIDs: Set<String> = []
     @State private var searchedFor = ""
 
     var body: some View {
@@ -33,6 +35,7 @@ struct SearchResultsView: View {
                     topBar
                     SearchField(text: $query) { Task { await run(query) } }
                     filters
+                    if let answer, !loading { answerCard(answer) }
                     if loading {
                         loadingState
                     } else if visible.isEmpty {
@@ -47,7 +50,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.top, 4)
                         ForEach(visible) { r in
-                            ResultRow(result: r) { play(r) }
+                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id)) { play(r) }
                                 .contextMenu { menu(for: r) }
                         }
                     }
@@ -112,10 +115,38 @@ struct SearchResultsView: View {
         .scrollClipDisabled()
     }
 
+    private func answerCard(_ a: SearchAnswer) -> some View {
+        HStack(spacing: 14) {
+            if let p = a.posterURL, let u = URL(string: p) {
+                AsyncImage(url: u) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.white.opacity(0.06) }
+                }
+                .frame(width: 48, height: 68)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Eyebrow(text: a.heading)
+                Text(a.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                if !a.detail.isEmpty {
+                    Text(a.detail).font(.lattoCaption).foregroundStyle(Theme.textTertiary).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            if let best = visible.first(where: { exactIDs.contains($0.id) }) {
+                Button { play(best) } label: { Label("Play", systemImage: "play.fill") }
+                    .buttonStyle(PillButtonStyle(variant: .primary, size: .sm, fullWidth: false))
+                    .accessibilityLabel("Play the best match")
+            }
+        }
+        .padding(14)
+        .glassPanel(radius: 20)
+    }
+
     private var loadingState: some View {
         VStack(spacing: 18) {
             ProgressView().tint(.white).scaleEffect(1.2)
-            Text("Searching ext.to, TPB, Torrents-CSV and Nyaa…")
+            Text("Working out what you mean, then searching ext.to, TPB, Torrents-CSV and Nyaa…")
                 .font(.lattoBody)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
@@ -192,6 +223,7 @@ struct SearchResultsView: View {
             }
         }
         switch sort {
+        case .relevance: return filtered
         case .seeders: return filtered.sorted { $0.seeders > $1.seeders }
         case .size: return filtered.sorted { $0.sizeBytes > $1.sizeBytes }
         case .smallest: return filtered.sorted { ($0.sizeBytes == 0 ? .max : $0.sizeBytes) < ($1.sizeBytes == 0 ? .max : $1.sizeBytes) }
@@ -209,6 +241,8 @@ struct SearchResultsView: View {
         let outcome = await model.search.search(t)
         results = outcome.results
         errors = outcome.errors
+        answer = outcome.answer
+        exactIDs = outcome.exactIDs
         loading = false
     }
 

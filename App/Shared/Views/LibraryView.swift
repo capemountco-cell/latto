@@ -42,6 +42,7 @@ struct LibraryView: View {
                     if items.isEmpty {
                         empty
                     } else {
+                        ScrollViewReader { proxy in
                         List {
                             ForEach(items) { item in
                                 LibraryRow(item: item) { model.play(item: item) }
@@ -72,6 +73,12 @@ struct LibraryView: View {
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
+                        // Each tab starts at its newest item instead of keeping the last tab's scroll offset.
+                        .id(segment)
+                        .onChange(of: items.first?.id) { _, first in
+                            if let first { withAnimation { proxy.scrollTo(first, anchor: .top) } }
+                        }
+                        }
                     }
                 }
             }
