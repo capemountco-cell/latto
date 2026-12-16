@@ -96,9 +96,39 @@ final class StreamModel: ObservableObject {
         urls = nil
         preparing = false
         playerKind = Self.kind(for: f)
+        compatReason = playerKind == .vlc ? Self.vlcReason(for: f) : nil
         session?.selectFile(f.index)
         prepareIfReady()
     }
+
+    /// Why a file goes to the compatibility player before Apple's player is even tried.
+    static func vlcReason(for f: TorrentFile) -> String {
+        if UserDefaults.standard.bool(forKey: "preferVLC") { return "“Always use VLC player” is on in Settings" }
+        let ext = (f.name as NSString).pathExtension.uppercased()
+        return ext.isEmpty ? "Apple's player can't open this kind of file" : "it's an \(ext) file, which Apple's player can't open"
+    }
+
+    /// True when the only thing keeping this file off Apple's player is the Settings switch.
+    var canSwitchToApplePlayer: Bool {
+        guard let file, playerKind == .vlc, UserDefaults.standard.bool(forKey: "preferVLC") else { return false }
+        return MediaKind.isNativelyPlayable(fileName: file.name) || HLSRemuxer.isCandidate(fileName: file.name)
+    }
+
+    /// Turns "Always use VLC player" off and reopens this file in Apple's player
+    /// (AirPlay, Picture in Picture) at the same spot.
+    func switchToApplePlayer(at seconds: Double) {
+        UserDefaults.standard.set(false, forKey: "preferVLC")
+        guard let file else { return }
+        handoffPosition = seconds > 5 ? seconds : nil
+        compatReason = nil
+        urls = nil
+        preparing = false
+        playerKind = Self.kind(for: file)
+        prepareIfReady()
+    }
+
+    /// Where to pick up after switching players mid-file.
+    private var handoffPosition: Double?
 
     static func kind(for f: TorrentFile) -> PlayerKind {
         if UserDefaults.standard.bool(forKey: "preferVLC") && VLCAvailability.isAvailable { return .vlc }
@@ -176,6 +206,7 @@ final class StreamModel: ObservableObject {
     }
 
     var resumePosition: Double? {
+        if let h = handoffPosition { return h }
         guard let r = request.resumePosition, request.resumeFile == nil || request.resumeFile == file?.index else { return nil }
         return r
     }

@@ -375,7 +375,13 @@ final class VLCController: PlaybackControlling {
         applyAudio()
     }
 
+    private var tornDown = false
+
+    /// Saves the position and stops. Safe to call twice (switching players calls it,
+    /// then the view's disappearance does), and the second call saves nothing.
     func teardown() {
+        guard !tornDown else { return }
+        tornDown = true
         onProgress(seconds, duration)
         timer?.invalidate()
         timer = nil

@@ -380,7 +380,14 @@ struct VLCPlayerHost: View {
         } extraButtons: {
             PlayerBarIcon(systemName: "airplayvideo", label: "AirPlay") { showAirPlayHelp = true }
                 .popover(isPresented: $showAirPlayHelp, arrowEdge: .top) {
-                    AirPlayHelp(reason: model.compatReason)
+                    AirPlayHelp(reason: model.compatReason,
+                                canSwitch: model.canSwitchToApplePlayer,
+                                onSwitch: {
+                                    showAirPlayHelp = false
+                                    let at = controller.seconds
+                                    controller.teardown()
+                                    model.switchToApplePlayer(at: at)
+                                })
                         .presentationCompactAdaptation(.popover)
                 }
         }
@@ -393,28 +400,96 @@ struct VLCPlayerHost: View {
 /// which can't hand video to an AirPlay receiver.
 struct AirPlayHelp: View {
     let reason: String?
+    var canSwitch = false
+    var onSwitch: () -> Void = {}
+    #if os(macOS)
+    @State private var otherScreens: [NSScreen] = []
+    #endif
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Label("AirPlay isn't available for this file", systemImage: "airplayvideo")
                 .font(.system(size: 15, weight: .semibold))
-            Text("It plays in the compatibility player because \(reason ?? "Apple's player doesn't support this format"). That player can't send video to an AirPlay device.")
+            Text("It plays in the compatibility player because \(reason ?? "Apple's player can't open this file"). That player can't send video to an AirPlay device.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            #if os(iOS)
-            Text("To watch on a TV, open Control Center and choose Screen Mirroring.")
-                .font(.system(size: 13, weight: .medium))
-                .fixedSize(horizontal: false, vertical: true)
-            #else
-            Text("To watch on a TV, choose Screen Mirroring in Control Center in the menu bar.")
-                .font(.system(size: 13, weight: .medium))
-                .fixedSize(horizontal: false, vertical: true)
-            #endif
+            if canSwitch {
+                Button(action: onSwitch) {
+                    Label("Use Apple's player for AirPlay", systemImage: "airplayvideo")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                Text("Turns off “Always use VLC player” and picks up where you are.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                #if os(iOS)
+                Text("To watch on a TV, open Control Center and choose Screen Mirroring.")
+                    .font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                #else
+                Text("To watch on a TV, choose Screen Mirroring in Control Center in the menu bar, then pick your TV and “Use As Separate Display”.")
+                    .font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(otherScreens, id: \.self) { screen in
+                    Button {
+                        PlayerWindowMover.move(to: screen)
+                    } label: {
+                        Label("Play full screen on \(screen.localizedName)", systemImage: "tv")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                }
+                #endif
+            }
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 320)
+        #if os(macOS)
+        .onAppear { otherScreens = PlayerWindowMover.otherScreens() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            otherScreens = PlayerWindowMover.otherScreens()
+        }
+        #endif
     }
 }
+
+#if os(macOS)
+/// Puts the player window on another display (an AirPlay TV used as a separate
+/// display shows up as one) and makes it full screen there.
+enum PlayerWindowMover {
+    static func playerWindow() -> NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.contains("player") == true && $0.isVisible }
+            ?? NSApp.mainWindow
+    }
+
+    static func otherScreens() -> [NSScreen] {
+        let current = playerWindow()?.screen ?? NSScreen.main
+        return NSScreen.screens.filter { $0 != current }
+    }
+
+    static func move(to screen: NSScreen) {
+        guard let window = playerWindow() else { return }
+        let wasFull = window.styleMask.contains(.fullScreen)
+        func place() {
+            window.setFrame(screen.visibleFrame, display: true, animate: false)
+            window.toggleFullScreen(nil)
+        }
+        if wasFull {
+            window.toggleFullScreen(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { place() }
+        } else {
+            place()
+        }
+    }
+}
+#endif
 
 struct FilePickerSheet: View {
     let info: TorrentInfo

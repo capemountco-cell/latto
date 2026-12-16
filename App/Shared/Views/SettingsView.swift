@@ -25,7 +25,7 @@ struct SettingsView: View {
                             ToggleRow(title: "Show adult results", subtitle: "Off: adult scene releases are hidden, so a search for a film doesn't fill up with performers who share its name.", isOn: $showAdult)
                         }
                         group("Playback") {
-                            ToggleRow(title: "Always use VLC player", subtitle: "Plays every format. Off: MP4/MOV use the system player with AirPlay and Picture in Picture.", isOn: $preferVLC)
+                            ToggleRow(title: "Always use VLC player", subtitle: "Plays every format, but without AirPlay or Picture in Picture. Off: MP4, MOV and MKV use Apple's player, which can AirPlay.", isOn: $preferVLC)
                                 .disabled(!VLCAvailability.isAvailable)
                         }
                         group("Storage") {
