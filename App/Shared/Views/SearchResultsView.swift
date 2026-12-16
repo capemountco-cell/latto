@@ -18,6 +18,7 @@ struct SearchResultsView: View {
     let initialQuery: String
     @State private var query = ""
     @State private var results: [SearchResult] = []
+    @State private var openedID: SearchResult.ID?
     @State private var errors: [String] = []
     @State private var loading = false
     @State private var filter: ResultFilter = .all
@@ -50,7 +51,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.top, 4)
                         ForEach(visible) { r in
-                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id)) { play(r) }
+                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id), isOpened: openedID == r.id) { play(r) }
                                 .contextMenu { menu(for: r) }
                         }
                     }
@@ -248,6 +249,7 @@ struct SearchResultsView: View {
 
     private func play(_ r: SearchResult) {
         Haptics.tap()
+        openedID = r.id
         Task { await model.play(result: r) }
     }
 

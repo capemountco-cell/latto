@@ -120,39 +120,63 @@ struct PosterImage: View {
 struct ResultRow: View {
     let result: SearchResult
     var isBestMatch = false
+    /// The row that was last opened: keeps a yellow outline and a "now playing" tag.
+    var isOpened = false
     let onPlay: () -> Void
 
     var body: some View {
-        Button(action: onPlay) {
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if isBestMatch {
-                        Label("Best match", systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    Text(result.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    FlowTags(result: result)
+        Button(action: onPlay) { EmptyView() }
+            .buttonStyle(ResultRowStyle(result: result, isBestMatch: isBestMatch, isOpened: isOpened))
+            .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes)), \(result.seeders) seeders\(isOpened ? ", opened" : "")")
+            .accessibilityHint("Starts streaming")
+    }
+}
+
+/// Draws the whole row so the press can colour the title and play button, not just dim it.
+/// Pressed: yellow fill, border and glow. Opened: faint yellow fill and border.
+struct ResultRowStyle: ButtonStyle {
+    let result: SearchResult
+    let isBestMatch: Bool
+    let isOpened: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let lit = pressed || isOpened
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                if isOpened && !pressed {
+                    Label("Opened · now playing", systemImage: "play.circle.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.pressed)
+                } else if isBestMatch {
+                    Label("Best match", systemImage: "checkmark.seal.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
                 }
-                Image(systemName: "play.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 48, height: 48)
-                    .background(Color.white, in: Circle())
-                    .accessibilityHidden(true)
+                Text(result.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(pressed ? Theme.pressed : .white)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                FlowTags(result: result)
             }
-            .padding(16)
-            .glassPanel(radius: 20)
-            .contentShape(RoundedRectangle(cornerRadius: 20))
+            Image(systemName: "play.fill")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.black)
+                .frame(width: 48, height: 48)
+                .background(lit ? Theme.pressed : Color.white, in: Circle())
+                .accessibilityHidden(true)
         }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes)), \(result.seeders) seeders")
-        .accessibilityHint("Starts streaming")
+        .padding(16)
+        .background(pressed ? Theme.pressed.opacity(0.22) : isOpened ? Theme.pressed.opacity(0.08) : Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(lit ? Theme.pressed : Theme.hairline, lineWidth: lit ? 1.5 : 1))
+        .overlay(shape.inset(by: -3).strokeBorder(Theme.pressed.opacity(pressed ? 0.25 : 0), lineWidth: 3))
+        .contentShape(shape)
+        .scaleEffect(pressed ? 0.98 : 1)
+        .animation(.easeOut(duration: 0.12), value: pressed)
+        .animation(.easeOut(duration: 0.2), value: isOpened)
     }
 }
 
@@ -180,12 +204,16 @@ struct FlowTags: View {
     }
 }
 
+/// Press feedback for cards and rows: a yellow tint and outline while the finger is down.
 struct PressableStyle: ButtonStyle {
+    var radius: CGFloat = 20
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return configuration.label
+            .overlay(shape.fill(Theme.pressed.opacity(configuration.isPressed ? 0.16 : 0)).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(Theme.pressed, lineWidth: 1.5).opacity(configuration.isPressed ? 1 : 0).allowsHitTesting(false))
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

@@ -14,6 +14,8 @@ enum Theme {
     static let textTertiary = Color.white.opacity(0.55)
     static let success = Color(red: 0.30, green: 0.85, blue: 0.55)
     static let danger = Color(red: 0.94, green: 0.27, blue: 0.27)
+    /// Pressed / opened highlight (#FFD60A), so it's clear what was tapped.
+    static let pressed = Color(red: 0xFF / 255, green: 0xD6 / 255, blue: 0x0A / 255)
 
     static let panelRadius: CGFloat = 24
     static let sheetRadius: CGFloat = 28

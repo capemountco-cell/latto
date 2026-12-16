@@ -443,7 +443,7 @@ struct FilePickerSheet: View {
                             .glassPanel(radius: 18)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(PressableStyle(radius: 18))
                         .disabled(!f.kind.isPlayable)
                         .opacity(f.kind.isPlayable ? 1 : 0.45)
                     }
