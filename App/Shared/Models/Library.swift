@@ -144,3 +144,24 @@ final class LibraryStore: ObservableObject {
         if let data = try? JSONEncoder().encode(snap) { try? data.write(to: url, options: .atomic) }
     }
 }
+
+
+/// Search results the person has opened, so they stay marked in every later search.
+/// Keyed by info-hash when known (matches the library), else by the result's id.
+enum OpenedResults {
+    private static let key = "openedResults.v1"
+
+    static func all() -> [String: Date] {
+        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        return raw.mapValues { Date(timeIntervalSince1970: $0) }
+    }
+
+    static func mark(_ id: String) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        raw[id.lowercased()] = Date().timeIntervalSince1970
+        if raw.count > 1000 {
+            for old in raw.sorted(by: { $0.value < $1.value }).prefix(raw.count - 1000) { raw[old.key] = nil }
+        }
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+}

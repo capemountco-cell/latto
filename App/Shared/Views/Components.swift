@@ -120,35 +120,40 @@ struct PosterImage: View {
 struct ResultRow: View {
     let result: SearchResult
     var isBestMatch = false
-    /// The row that was last opened: keeps a yellow outline and a "now playing" tag.
-    var isOpened = false
+    /// "Watched 40%", "Opened 2 h ago"… for results opened before; nil if never.
+    var openedNote: String? = nil
+    /// The one opened most recently in this search.
+    var isLatest = false
     let onPlay: () -> Void
 
     var body: some View {
         Button(action: onPlay) { EmptyView() }
-            .buttonStyle(ResultRowStyle(result: result, isBestMatch: isBestMatch, isOpened: isOpened))
-            .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes)), \(result.seeders) seeders\(isOpened ? ", opened" : "")")
+            .buttonStyle(ResultRowStyle(result: result, isBestMatch: isBestMatch, openedNote: openedNote, isLatest: isLatest))
+            .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes)), \(result.seeders) seeders\(openedNote.map { ", \($0)" } ?? "")")
             .accessibilityHint("Starts streaming")
     }
 }
 
-/// Draws the whole row so the press can colour the title and play button, not just dim it.
-/// Pressed: yellow fill, border and glow. Opened: faint yellow fill and border.
+/// Draws the whole row so a press can colour it, not just dim it.
+/// Pressed: yellow fill and outline while the finger is down. Opened before: a white
+/// outline, a white "Opened …" / "Watched …" tag and a dimmer title, like a visited link.
 struct ResultRowStyle: ButtonStyle {
     let result: SearchResult
     let isBestMatch: Bool
-    let isOpened: Bool
+    let openedNote: String?
+    let isLatest: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
-        let lit = pressed || isOpened
+        let visited = openedNote != nil || isLatest
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let border: Color = pressed ? Theme.pressed : visited ? Color.white.opacity(isLatest ? 0.95 : 0.55) : Theme.hairline
         return HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                if isOpened && !pressed {
-                    Label("Opened · now playing", systemImage: "play.circle.fill")
+                if visited {
+                    Label(openedNote ?? "Opened just now", systemImage: isLatest ? "play.circle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Theme.pressed)
+                        .foregroundStyle(.white)
                 } else if isBestMatch {
                     Label("Best match", systemImage: "checkmark.seal.fill")
                         .font(.system(size: 12, weight: .semibold))
@@ -156,27 +161,29 @@ struct ResultRowStyle: ButtonStyle {
                 }
                 Text(result.name)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(pressed ? Theme.pressed : .white)
+                    .foregroundStyle(pressed ? Theme.pressed : visited ? Color.white.opacity(0.62) : .white)
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 FlowTags(result: result)
+                    .opacity(visited && !pressed ? 0.75 : 1)
             }
-            Image(systemName: "play.fill")
+            Image(systemName: visited && !pressed ? "arrow.counterclockwise" : "play.fill")
                 .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(.black)
+                .foregroundStyle(pressed ? .black : visited ? .white : .black)
                 .frame(width: 48, height: 48)
-                .background(lit ? Theme.pressed : Color.white, in: Circle())
+                .background(pressed ? Theme.pressed : visited ? Color.white.opacity(0.14) : Color.white, in: Circle())
+                .overlay(Circle().strokeBorder(visited && !pressed ? Color.white.opacity(0.6) : .clear, lineWidth: 1.5))
                 .accessibilityHidden(true)
         }
         .padding(16)
-        .background(pressed ? Theme.pressed.opacity(0.22) : isOpened ? Theme.pressed.opacity(0.08) : Theme.surface, in: shape)
-        .overlay(shape.strokeBorder(lit ? Theme.pressed : Theme.hairline, lineWidth: lit ? 1.5 : 1))
+        .background(pressed ? Theme.pressed.opacity(0.22) : visited ? Color.white.opacity(isLatest ? 0.09 : 0.06) : Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(border, lineWidth: visited || pressed ? 1.5 : 1))
         .overlay(shape.inset(by: -3).strokeBorder(Theme.pressed.opacity(pressed ? 0.25 : 0), lineWidth: 3))
         .contentShape(shape)
         .scaleEffect(pressed ? 0.98 : 1)
         .animation(.easeOut(duration: 0.12), value: pressed)
-        .animation(.easeOut(duration: 0.2), value: isOpened)
+        .animation(.easeOut(duration: 0.2), value: visited)
     }
 }
 

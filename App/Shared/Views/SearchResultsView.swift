@@ -19,6 +19,7 @@ struct SearchResultsView: View {
     @State private var query = ""
     @State private var results: [SearchResult] = []
     @State private var openedID: SearchResult.ID?
+    @State private var opened: [String: Date] = OpenedResults.all()
     @State private var errors: [String] = []
     @State private var loading = false
     @State private var filter: ResultFilter = .all
@@ -51,7 +52,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.top, 4)
                         ForEach(visible) { r in
-                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id), isOpened: openedID == r.id) { play(r) }
+                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id), openedNote: openedNote(r), isLatest: openedID == r.id) { play(r) }
                                 .contextMenu { menu(for: r) }
                         }
                     }
@@ -247,9 +248,28 @@ struct SearchResultsView: View {
         loading = false
     }
 
+    /// "Watched 40%", "Watched", "Opened 2 h ago": nil for a result never opened.
+    private func openedNote(_ r: SearchResult) -> String? {
+        let key = (r.infoHash ?? r.id).lowercased()
+        let item = r.infoHash.flatMap { library.item($0.lowercased()) }
+        let when = [opened[key], item?.lastPlayedAt].compactMap { $0 }.max()
+        guard item != nil || when != nil else { return nil }
+        if let item, item.progress > 0.92 { return "Watched" }
+        if let item, item.progress > 0.01 { return "Watched \(Int(item.progress * 100))%" }
+        guard let when else { return "Opened" }
+        let mins = Int(-when.timeIntervalSinceNow / 60)
+        if mins < 2 { return "Opened just now" }
+        if mins < 60 { return "Opened \(mins) min ago" }
+        if mins < 60 * 24 { return "Opened \(mins / 60) h ago" }
+        let days = mins / (60 * 24)
+        return days == 1 ? "Opened yesterday" : "Opened \(days) days ago"
+    }
+
     private func play(_ r: SearchResult) {
         Haptics.tap()
         openedID = r.id
+        OpenedResults.mark(r.infoHash ?? r.id)
+        opened = OpenedResults.all()
         Task { await model.play(result: r) }
     }
 
