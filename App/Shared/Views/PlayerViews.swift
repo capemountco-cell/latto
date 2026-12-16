@@ -582,7 +582,7 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         .onKeyPress(.downArrow) { controller.setVolume(controller.volume - 0.1); show(); return .handled }
         .onKeyPress(.escape) {
             #if os(macOS)
-            if let w = NSApp.keyWindow, w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } else { onClose() }
+            if PlayerFullScreen.isFullScreen { PlayerFullScreen.toggle() } else { onClose() }
             #else
             onClose()
             #endif
@@ -595,7 +595,7 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         .onAppear {
             focused = true
             #if os(macOS)
-            isFullScreen = NSApp.keyWindow?.styleMask.contains(.fullScreen) ?? false
+            isFullScreen = PlayerFullScreen.isFullScreen
             NSCursor.setHiddenUntilMouseMoves(true)
             #endif
         }
@@ -731,7 +731,7 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
 
     #if os(macOS)
     private func toggleFullScreen() {
-        NSApp.keyWindow?.toggleFullScreen(nil)
+        PlayerFullScreen.toggle()
     }
     #endif
 

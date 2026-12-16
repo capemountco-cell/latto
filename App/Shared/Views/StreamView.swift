@@ -489,7 +489,8 @@ struct AirPlayHelp: View {
 /// display shows up as one) and makes it full screen there.
 enum PlayerWindowMover {
     static func playerWindow() -> NSWindow? {
-        NSApp.windows.first { $0.identifier?.rawValue.contains("player") == true && $0.isVisible }
+        PlayerFullScreen.window
+            ?? NSApp.windows.first { $0.identifier?.rawValue.contains("player") == true && $0.isVisible }
             ?? NSApp.mainWindow
     }
 

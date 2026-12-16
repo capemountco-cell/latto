@@ -89,7 +89,44 @@ struct PlayerWindow: View {
     }
 }
 
-/// Puts the hosting window into full screen once it appears.
+/// The player's own window, and full screen for it. The controls used to toggle
+/// `NSApp.keyWindow`, which is often nil or the library window when the click lands,
+/// so full screen silently did nothing.
+enum PlayerFullScreen {
+    static weak var window: NSWindow?
+
+    static var isFullScreen: Bool { window?.styleMask.contains(.fullScreen) ?? false }
+
+    /// Makes sure macOS lets this window go full screen: resizable, a primary
+    /// full-screen window, and no size cap.
+    static func allow(_ w: NSWindow) {
+        w.styleMask.insert(.resizable)
+        w.collectionBehavior.remove([.fullScreenNone, .fullScreenAuxiliary])
+        w.collectionBehavior.insert([.fullScreenPrimary, .managed])
+        let huge = NSSize(width: CGFloat(Float.greatestFiniteMagnitude), height: CGFloat(Float.greatestFiniteMagnitude))
+        w.maxSize = huge
+        w.contentMaxSize = huge
+    }
+
+    static func toggle() {
+        guard let w = window ?? PlayerWindowMover.playerWindow() else {
+            DebugLog.log("fullscreen: no player window")
+            return
+        }
+        allow(w)
+        if !w.isKeyWindow { w.makeKeyAndOrderFront(nil) }
+        DebugLog.log("fullscreen toggle: full=\(w.styleMask.contains(.fullScreen)) behavior=\(w.collectionBehavior.rawValue) style=\(w.styleMask.rawValue)")
+        w.toggleFullScreen(nil)
+    }
+
+    static func enter() {
+        guard let w = window, !w.styleMask.contains(.fullScreen) else { return }
+        toggle()
+    }
+}
+
+/// Watches the player's window: remembers it for the full-screen controls, puts it
+/// into full screen once it is on screen, and reports when it closes.
 struct FullScreenOnOpen: NSViewRepresentable {
     var onClose: () -> Void = {}
     func makeNSView(context: Context) -> NSView { let v = WindowWatcher(); v.onClose = onClose; return v }
@@ -97,21 +134,43 @@ struct FullScreenOnOpen: NSViewRepresentable {
 
     final class WindowWatcher: NSView {
         private var done = false
+        private var tokens: [NSObjectProtocol] = []
         var onClose: () -> Void = {}
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, !done else { return }
             done = true
+            PlayerFullScreen.window = window
             window.backgroundColor = .black
-            window.collectionBehavior.insert(.fullScreenPrimary)
-            DebugLog.log("player window attached; going full screen")
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            PlayerFullScreen.allow(window)
+            DebugLog.log("player window attached")
+            let nc = NotificationCenter.default
+            tokens.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
                 DebugLog.log("player NSWindow willClose")
+                self?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
+                self?.tokens = []
                 self?.onClose()
-            }
-            NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in DebugLog.log("player NSWindow didEnterFullScreen") }
-            DispatchQueue.main.async {
-                if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in
+                DebugLog.log("player NSWindow didEnterFullScreen")
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { _ in
+                DebugLog.log("player NSWindow didExitFullScreen")
+            })
+            // toggleFullScreen is ignored while the window is still being ordered in,
+            // so wait until it is visible on screen before asking.
+            enterWhenShown(window, tries: 0)
+        }
+
+        private func enterWhenShown(_ window: NSWindow, tries: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak window] in
+                guard let self, let window else { return }
+                if (window.isVisible && window.occlusionState.contains(.visible)) || tries >= 8 {
+                    PlayerFullScreen.enter()
+                } else {
+                    self.enterWhenShown(window, tries: tries + 1)
+                }
             }
         }
     }
