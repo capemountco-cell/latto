@@ -77,6 +77,7 @@ final class NativePlayerController: PlaybackControlling {
 
     init(urls: TorrentEngine.StreamURLs, resumeAt: Double?, onProgress: @escaping (Double, Double) -> Void, onFailure: @escaping () -> Void) {
         self.urls = urls
+        self.initialResume = resumeAt
         self.onProgress = onProgress
         self.onFailure = onFailure
         player.allowsExternalPlayback = true
@@ -86,7 +87,15 @@ final class NativePlayerController: PlaybackControlling {
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = volume
         player.isMuted = isMuted
-        load(urls.local, at: resumeAt)
+        // Play from the Wi-Fi address from the start when there is one. An AirPlay TV
+        // fetches the stream itself and can't reach 127.0.0.1, and swapping the item
+        // after AirPlay has begun can end the session a few seconds in.
+        if let network = urls.network {
+            usingNetworkURL = true
+            load(network, at: resumeAt)
+        } else {
+            load(urls.local, at: resumeAt)
+        }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -107,16 +116,52 @@ final class NativePlayerController: PlaybackControlling {
         itemBag.removeAll()
         item.publisher(for: \.status)
             .receive(on: RunLoop.main)
-            .sink { [weak self] status in
-                guard let self, status == .failed else { return }
-                // Only give up on the format if nothing has played yet.
-                if !self.startedPlaying { self.onFailure() }
+            .sink { [weak self, weak item] status in
+                guard let self, let item, status == .failed else { return }
+                self.itemFailed(item)
             }
             .store(in: &itemBag)
+        NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak item] _ in if let item { self?.itemFailed(item) } }
+            .store(in: &itemBag)
+        currentURL = url
         player.replaceCurrentItem(with: item)
         if let s = seconds, s > 5 { player.seek(to: CMTime(seconds: s, preferredTimescale: 600)) }
         player.play()
     }
+
+    private let initialResume: Double?
+    private var currentURL: URL?
+    private var lastGoodTime: Double?
+    private var recoveries: [Date] = []
+
+    /// The item stopped with an error. Before anything played: the Wi-Fi address may be
+    /// blocked (Local Network permission), so try 127.0.0.1, then give up on the format.
+    /// Mid-film (a Wi-Fi blip, the TV timing out on a slow piece): reopen at the same
+    /// spot, up to three times a minute, instead of dropping AirPlay.
+    private func itemFailed(_ item: AVPlayerItem) {
+        // Each failed item is handled once (status and the end-time notice can both fire).
+        guard item === player.currentItem else { return }
+        if !startedPlaying {
+            if usingNetworkURL && !isExternal {
+                usingNetworkURL = false
+                load(urls.local, at: initialResume)
+            } else {
+                onFailure()
+            }
+            return
+        }
+        recoveries = recoveries.filter { Date().timeIntervalSince($0) < 60 }
+        guard recoveries.count < 3, let url = currentURL else { return }
+        recoveries.append(Date())
+        let wasPlaying = wantsPlay
+        load(url, at: lastGoodTime)
+        if !wasPlaying { player.pause() }
+    }
+
+    /// Whether the person wants it playing (paused by them vs. stalled).
+    private var wantsPlay = true
 
     private func externalChanged(_ active: Bool) {
         isExternal = active
@@ -144,7 +189,10 @@ final class NativePlayerController: PlaybackControlling {
     private func refresh() {
         isPlaying = player.rate != 0
         isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        if player.timeControlStatus == .playing { startedPlaying = true }
+        if player.timeControlStatus == .playing {
+            startedPlaying = true
+            if seconds > 0 { lastGoodTime = seconds }
+        }
         let d = duration
         position = d > 0 ? Float(seconds / d) : 0
         timeText = TimeFormat.string(seconds)
@@ -156,7 +204,7 @@ final class NativePlayerController: PlaybackControlling {
     }
 
     func togglePlay() {
-        if player.rate != 0 { player.pause() } else { player.play() }
+        if player.rate != 0 { player.pause(); wantsPlay = false } else { player.play(); wantsPlay = true }
         refresh()
     }
 
