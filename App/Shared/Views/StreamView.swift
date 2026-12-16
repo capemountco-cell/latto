@@ -46,7 +46,7 @@ struct StreamView: View {
             RadialGradient(colors: [Color(red: 0x0E / 255, green: 0x1A / 255, blue: 0x2E / 255), Color(red: 0x05 / 255, green: 0x07 / 255, blue: 0x0C / 255), .black],
                            center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: 560)
                 .ignoresSafeArea()
-            if let poster = model.request.posterURL, let u = URL(string: poster) {
+            if let poster = model.posterURL, let u = URL(string: poster) {
                 AsyncImage(url: u) { phase in
                     if let image = phase.image {
                         image.resizable().scaledToFill().blur(radius: 50).opacity(0.22).scaleEffect(1.2)
@@ -135,7 +135,7 @@ struct StreamView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(LinearGradient(colors: [Color(red: 0x1F / 255, green: 0x2A / 255, blue: 0x44 / 255), Color(red: 0x0B / 255, green: 0x0F / 255, blue: 0x18 / 255)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                    if let poster = model.request.posterURL, let u = URL(string: poster) {
+                    if let poster = model.posterURL, let u = URL(string: poster) {
                         AsyncImage(url: u) { phase in
                             if let image = phase.image { image.resizable().scaledToFill() }
                         }

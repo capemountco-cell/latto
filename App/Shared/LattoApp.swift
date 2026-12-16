@@ -131,7 +131,10 @@ struct RootView: View {
             openWindow(id: "player")
         }
         #endif
-        .task { await model.loadFeatured() }
+        .task {
+            await model.loadFeatured()
+            await model.library.fillMissingPosters()
+        }
     }
 }
 

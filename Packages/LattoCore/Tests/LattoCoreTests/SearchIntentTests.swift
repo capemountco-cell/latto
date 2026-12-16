@@ -154,4 +154,19 @@ final class SearchIntentTests: XCTestCase {
         XCTAssertEqual(TitleSuggestion.best(all, for: SearchIntent.parse("the movie vision quest"))?.year, 1985)
         XCTAssertEqual(TitleSuggestion.url(for: "Vision Quest")?.absoluteString, "https://v2.sg.media-imdb.com/suggestion/v/vision%20quest.json")
     }
+
+    func testCoverLookup() {
+        let film = CoverLookup.intent(forRelease: "Josephine.2026.CAM.1080p.x264")
+        XCTAssertEqual(film?.title, "josephine")
+        XCTAssertEqual(film?.year, 2026)
+        XCTAssertEqual(film?.kind, .any)
+        let show = CoverLookup.intent(forRelease: "VisionQuest.S01E08.1080p.WEB.h264")
+        XCTAssertEqual(show?.title, "visionquest")
+        XCTAssertEqual(show?.kind, .show)
+        XCTAssertNil(CoverLookup.intent(forRelease: "1080p.x264"))
+        let base = URL(string: "https://x.supabase.co")!
+        XCTAssertEqual(CoverLookup.endpoint(base: base, imdbID: "tt1375666")?.absoluteString,
+                       "https://x.supabase.co/functions/v1/latto-posters?imdb=tt1375666&width=300")
+        XCTAssertNil(CoverLookup.endpoint(base: base, imdbID: "nope"))
+    }
 }

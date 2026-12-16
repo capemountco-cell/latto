@@ -73,6 +73,20 @@ final class LibraryStore: ObservableObject {
         return item
     }
 
+    func setPoster(_ id: String, url: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].posterURL == nil else { return }
+        items[i].posterURL = url
+        save()
+    }
+
+    /// Looks up covers for saved items that have none, a few at a time.
+    func fillMissingPosters() async {
+        let missing = items.filter { $0.posterURL == nil }.prefix(24)
+        for item in missing {
+            if let url = await PosterService.cover(forRelease: item.title) { setPoster(item.id, url: url) }
+        }
+    }
+
     func updateTitle(_ id: String, title: String) {
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].title != title else { return }
         items[i].title = title

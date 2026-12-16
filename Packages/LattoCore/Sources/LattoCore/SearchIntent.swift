@@ -423,3 +423,30 @@ public enum SearchPlan {
             .trimmingCharacters(in: .whitespaces)
     }
 }
+
+// MARK: Covers
+
+public enum CoverLookup {
+    /// What to look up on IMDb for a torrent's name: "Josephine.2026.CAM.1080p" → film
+    /// "josephine" (2026); "VisionQuest.S01E08.1080p" → series "visionquest".
+    /// nil when no title is left to look up.
+    public static func intent(forRelease name: String) -> SearchIntent? {
+        let r = ReleaseName(name)
+        let title = r.titlePart.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard title.count >= 2,
+              title.range(of: "^(?:" + ReleaseName.markerPattern + ")", options: [.regularExpression, .caseInsensitive]) == nil
+        else { return nil }
+        var i = SearchIntent(title: title.lowercased())
+        i.year = r.year
+        if r.season != nil || r.episode != nil || r.isSeasonPack { i.kind = .show }
+        return i
+    }
+
+    /// The kazaa poster endpoint for an IMDb id (it tries MoviePosterDB, then IMDb).
+    public static func endpoint(base: URL, imdbID: String, width: Int = 300) -> URL? {
+        guard imdbID.range(of: #"^tt\d{5,10}$"#, options: .regularExpression) != nil else { return nil }
+        var c = URLComponents(url: base.appendingPathComponent("functions/v1/latto-posters"), resolvingAgainstBaseURL: false)
+        c?.queryItems = [URLQueryItem(name: "imdb", value: imdbID), URLQueryItem(name: "width", value: String(width))]
+        return c?.url
+    }
+}

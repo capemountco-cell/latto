@@ -26,8 +26,12 @@ final class StreamModel: ObservableObject {
     private var clock: Timer?
     private var preparing = false
 
+    /// The cover: the one we were given, or one looked up from the title.
+    @Published private(set) var posterURL: String?
+
     init(request: StreamRequest) {
         self.request = request
+        posterURL = request.posterURL
         stats.name = request.title
     }
 
@@ -37,6 +41,14 @@ final class StreamModel: ObservableObject {
         guard session == nil else { return }
         self.library = library
         library.recordPlay(magnet: request.magnet, title: request.title, posterURL: request.posterURL, sizeBytes: request.sizeBytes)
+        if posterURL == nil {
+            let id = request.magnet.infoHashHex, name = request.title
+            Task { [weak self] in
+                guard let url = await PosterService.cover(forRelease: name) else { return }
+                self?.posterURL = url
+                library.setPoster(id, url: url)
+            }
+        }
         let s = TorrentEngine.shared.session(for: request.magnet, preferredFile: request.resumeFile)
         session = s
         TorrentEngine.shared.hold(s)
