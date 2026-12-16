@@ -155,10 +155,12 @@ struct ResultRowStyle: ButtonStyle {
         let visited = openedNote != nil || isLatest
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         let border: Color = pressed ? Theme.pressed : visited ? Color.white.opacity(isLatest ? 0.95 : 0.55) : Theme.hairline
+        // "Plays now" rows are bold; the rest are lighter so the playable ones stand out.
+        let strong = playability.map { $0.tier == .great } ?? true
         return HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    if let playability { PlayabilityBadge(value: playability, checking: checking) }
+                    if let playability { PlayabilityBadge(value: playability, checking: checking, strong: strong) }
                     if visited {
                         Label(openedNote ?? "Opened just now", systemImage: isLatest ? "play.circle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 12, weight: .bold))
@@ -172,13 +174,13 @@ struct ResultRowStyle: ButtonStyle {
                     }
                 }
                 Text(result.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(pressed ? Theme.pressed : visited ? Color.white.opacity(0.62) : .white)
+                    .font(.system(size: strong ? 16 : 15, weight: strong ? .bold : .regular))
+                    .foregroundStyle(pressed ? Theme.pressed : visited ? Color.white.opacity(0.62) : strong ? .white : Color.white.opacity(0.7))
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 FlowTags(result: result, liveSeeders: playability?.isLive == true ? playability?.seeders : nil)
-                    .opacity(visited && !pressed ? 0.75 : 1)
+                    .opacity(visited && !pressed ? 0.75 : strong ? 1 : 0.7)
                 if let playability, !playability.detail.isEmpty {
                     Text(checking ? "Checking who's seeding now… · " + playability.detail : playability.detail)
                         .font(.lattoCaption)
@@ -195,7 +197,7 @@ struct ResultRowStyle: ButtonStyle {
                 .accessibilityHidden(true)
         }
         .padding(16)
-        .background(pressed ? Theme.pressed.opacity(0.22) : visited ? Color.white.opacity(isLatest ? 0.09 : 0.06) : Theme.surface, in: shape)
+        .background(pressed ? Theme.pressed.opacity(0.22) : visited ? Color.white.opacity(isLatest ? 0.09 : 0.06) : strong ? Theme.surfaceStrong : Color.white.opacity(0.03), in: shape)
         .overlay(shape.strokeBorder(border, lineWidth: visited || pressed ? 1.5 : 1))
         .overlay(shape.inset(by: -3).strokeBorder(Theme.pressed.opacity(pressed ? 0.25 : 0), lineWidth: 3))
         .contentShape(shape)
@@ -236,6 +238,8 @@ struct FlowTags: View {
 struct PlayabilityBadge: View {
     let value: Playability
     var checking = false
+    /// Bold for "Plays now"; lighter for everything else.
+    var strong = true
 
     static func color(_ tier: Playability.Tier) -> Color {
         switch tier {
@@ -260,15 +264,15 @@ struct PlayabilityBadge: View {
             }
             .frame(height: 14, alignment: .bottom)
             Text("\(value.label) · \(value.score)")
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 12, weight: strong ? .bold : .medium))
                 .monospacedDigit()
                 .lineLimit(1)
         }
         .foregroundStyle(tint)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(tint.opacity(0.14), in: Capsule())
-        .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
+        .background(tint.opacity(strong ? 0.2 : 0.08), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(strong ? 0.5 : 0.25), lineWidth: 1))
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value.label), \(value.score) out of 100\(checking ? ", checking seeders" : "")")

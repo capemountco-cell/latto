@@ -61,6 +61,7 @@ struct SearchResultsView: View {
                     if !errors.isEmpty && !loading { errorNotes }
                     Color.clear.frame(height: 24)
                 }
+                .animation(.easeInOut(duration: 0.3), value: playability.live.count)
                 .padding(.horizontal, 20)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
@@ -238,9 +239,11 @@ struct SearchResultsView: View {
         }
         switch sort {
         case .relevance:
-            // Keep the search order, but put results no one is seeding at the bottom.
-            let dead = filtered.filter { playability.score($0).tier == .dead }
-            return filtered.filter { playability.score($0).tier != .dead } + dead
+            // "Plays now" first, then the rest in search order, and results no one is
+            // seeding at the bottom.
+            let tiers = filtered.map { playability.score($0).tier }
+            let pick = { (keep: (Playability.Tier) -> Bool) in zip(filtered, tiers).filter { keep($0.1) }.map(\.0) }
+            return pick { $0 == .great } + pick { $0 == .likely || $0 == .slow } + pick { $0 == .dead }
         case .playable:
             return filtered.enumerated().sorted { a, b in
                 let x = playability.score(a.element).score, y = playability.score(b.element).score
