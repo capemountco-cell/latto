@@ -165,3 +165,24 @@ enum OpenedResults {
         UserDefaults.standard.set(raw, forKey: key)
     }
 }
+
+/// Whether each torrent actually played on this device (info-hash → outcome), used to
+/// score search results: something that failed for you before is marked as such.
+enum PlayOutcomes {
+    private static let key = "playOutcomes.v1"
+
+    static func all() -> [String: PlayOutcome] {
+        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        return raw.compactMapValues { PlayOutcome(rawValue: $0) }
+    }
+
+    static func record(_ hash: String, _ outcome: PlayOutcome) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        let h = hash.lowercased()
+        // Once something has played, a later slow start doesn't make it "failed".
+        if raw[h] == PlayOutcome.played.rawValue && outcome != .played { return }
+        raw[h] = outcome.rawValue
+        if raw.count > 2000 { raw.removeValue(forKey: raw.keys.first!) }
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+}

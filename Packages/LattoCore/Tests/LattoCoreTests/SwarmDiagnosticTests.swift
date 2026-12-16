@@ -11,6 +11,19 @@ final class SwarmDiagnosticTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["LATTO_SWARM_TEST"] == "1", "swarm test disabled")
     }
 
+    /// Live tracker scrape of two well-known torrents: Sintel and Big Buck Bunny.
+    func testScrapeAnswers() async throws {
+        let hashes = ["08ada5a7a6183aae1e09d831df6748d566095a10", "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"]
+        let start = Date()
+        let counts = await SwarmProbe.check(hashes)
+        for h in hashes {
+            let c = counts[h]
+            print("[swarm] scrape \(h.prefix(8)): seeders=\(c?.seeders ?? -1) leechers=\(c?.leechers ?? -1) completed=\(c?.completed ?? -1)")
+        }
+        print("[swarm] scrape took \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        XCTAssertFalse(counts.isEmpty, "no tracker answered the scrape")
+    }
+
     func testDownloadsFromPeersOnly() async throws {
         let listing = URL(string: "https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/")!
         let (html, _) = try await URLSession.shared.data(from: listing)

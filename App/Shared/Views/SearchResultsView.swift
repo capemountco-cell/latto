@@ -2,12 +2,12 @@ import SwiftUI
 import LattoCore
 
 enum ResultFilter: String, CaseIterable, Identifiable {
-    case all = "All", video = "Video", uhd = "4K", fhd = "1080p", hd = "720p"
+    case all = "All", playable = "Will play", video = "Video", uhd = "4K", fhd = "1080p", hd = "720p"
     var id: String { rawValue }
 }
 
 enum ResultSort: String, CaseIterable, Identifiable {
-    case relevance = "Best match", seeders = "Most seeders", size = "Largest", smallest = "Smallest", newest = "Newest"
+    case relevance = "Best match", playable = "Most playable", seeders = "Most seeders", size = "Largest", smallest = "Smallest", newest = "Newest"
     var id: String { rawValue }
 }
 
@@ -27,6 +27,7 @@ struct SearchResultsView: View {
     @State private var answer: SearchAnswer?
     @State private var exactIDs: Set<String> = []
     @State private var searchedFor = ""
+    @StateObject private var playability = PlayabilityService()
 
     var body: some View {
         ZStack {
@@ -44,7 +45,7 @@ struct SearchResultsView: View {
                         emptyState
                     } else {
                         HStack {
-                            Text("\(visible.count) result\(visible.count == 1 ? "" : "s")")
+                            Text(countLine)
                             Spacer()
                             Text(sourcesLine).lineLimit(1)
                         }
@@ -52,7 +53,8 @@ struct SearchResultsView: View {
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.top, 4)
                         ForEach(visible) { r in
-                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id), openedNote: openedNote(r), isLatest: openedID == r.id) { play(r) }
+                            ResultRow(result: r, isBestMatch: exactIDs.contains(r.id), openedNote: openedNote(r), isLatest: openedID == r.id,
+                                      playability: playability.score(r), checking: playability.isPending(r)) { play(r) }
                                 .contextMenu { menu(for: r) }
                         }
                     }
@@ -68,6 +70,7 @@ struct SearchResultsView: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        .onAppear { playability.refreshOutcomes() }
         .task {
             if searchedFor.isEmpty {
                 query = initialQuery
@@ -135,7 +138,7 @@ struct SearchResultsView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let best = visible.first(where: { exactIDs.contains($0.id) }) {
+            if let best = visible.filter({ exactIDs.contains($0.id) }).max(by: { playability.score($0).score < playability.score($1).score }) {
                 Button { play(best) } label: { Label("Play", systemImage: "play.fill") }
                     .buttonStyle(PillButtonStyle(variant: .primary, size: .sm, fullWidth: false))
                     .accessibilityLabel("Play the best match")
@@ -210,6 +213,14 @@ struct SearchResultsView: View {
         }
     }
 
+    /// "24 results · 15 will play", or "Checking seeders…" while the trackers answer.
+    private var countLine: String {
+        let n = "\(visible.count) result\(visible.count == 1 ? "" : "s")"
+        if playability.checking { return n + " · checking seeders…" }
+        let good = visible.filter { playability.score($0).tier >= .likely }.count
+        return n + " · \(good) will play"
+    }
+
     private var sourcesLine: String {
         Set(results.flatMap { $0.source.components(separatedBy: ", ") }).sorted().joined(separator: " · ")
     }
@@ -218,6 +229,7 @@ struct SearchResultsView: View {
         let filtered = results.filter { r in
             switch filter {
             case .all: return true
+            case .playable: return playability.score(r).tier >= .likely
             case .video: return ReleaseInfo.isLikelyVideo(r.name)
             case .uhd: return r.quality == "4K"
             case .fhd: return r.quality == "1080p"
@@ -225,7 +237,15 @@ struct SearchResultsView: View {
             }
         }
         switch sort {
-        case .relevance: return filtered
+        case .relevance:
+            // Keep the search order, but put results no one is seeding at the bottom.
+            let dead = filtered.filter { playability.score($0).tier == .dead }
+            return filtered.filter { playability.score($0).tier != .dead } + dead
+        case .playable:
+            return filtered.enumerated().sorted { a, b in
+                let x = playability.score(a.element).score, y = playability.score(b.element).score
+                return x != y ? x > y : a.offset < b.offset
+            }.map(\.element)
         case .seeders: return filtered.sorted { $0.seeders > $1.seeders }
         case .size: return filtered.sorted { $0.sizeBytes > $1.sizeBytes }
         case .smallest: return filtered.sorted { ($0.sizeBytes == 0 ? .max : $0.sizeBytes) < ($1.sizeBytes == 0 ? .max : $1.sizeBytes) }
@@ -246,6 +266,7 @@ struct SearchResultsView: View {
         answer = outcome.answer
         exactIDs = outcome.exactIDs
         loading = false
+        await playability.check(results)
     }
 
     /// "Watched 40%", "Watched", "Opened 2 h ago": nil for a result never opened.

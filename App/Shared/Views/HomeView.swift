@@ -40,6 +40,12 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .sheet(isPresented: $showMagnetSheet) { MagnetEntrySheet() }
+            .task {
+                // Test hook: LATTO_AUTOSEARCH opens a search at launch (used by CI screenshots).
+                if let q = ProcessInfo.processInfo.environment["LATTO_AUTOSEARCH"], path.isEmpty {
+                    path = [SearchQuery(text: q)]
+                }
+            }
         }
     }
 

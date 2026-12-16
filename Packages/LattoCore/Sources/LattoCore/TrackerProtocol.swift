@@ -111,4 +111,37 @@ public enum TrackerProtocol {
         let peers = PeerAddress.parseCompact(Data(b[20...]))
         return AnnounceResult(interval: max(60, interval), peers: peers, seeders: seeders, leechers: leechers)
     }
+
+    // MARK: UDP scrape (BEP 15, action 2): seeders / completed / leechers for many hashes at once
+
+    /// Most trackers accept up to about 74 hashes in one scrape packet.
+    public static let maxScrapeHashes = 70
+
+    public static func udpScrapeRequest(connectionId: UInt64, transactionId: UInt32, infoHashes: [Data]) -> Data {
+        var d = Data()
+        BigEndian.put64(connectionId, &d)
+        BigEndian.put32(2, &d)
+        BigEndian.put32(transactionId, &d)
+        for h in infoHashes.prefix(maxScrapeHashes) { d.append(h) }
+        return d
+    }
+
+    /// One entry per hash, in the order they were sent.
+    public static func parseUDPScrapeResponse(_ data: Data, transactionId: UInt32, count: Int) throws -> [SwarmCount] {
+        let b = [UInt8](data)
+        guard b.count >= 8 else { throw TrackerError.malformed }
+        let action = BigEndian.u32(b, 0)
+        guard BigEndian.u32(b, 4) == transactionId else { throw TrackerError.malformed }
+        if action == 3 { throw TrackerError.failure(String(decoding: b[8...], as: UTF8.self)) }
+        guard action == 2 else { throw TrackerError.malformed }
+        var out: [SwarmCount] = []
+        var i = 8
+        while out.count < count, i + 12 <= b.count {
+            out.append(SwarmCount(seeders: Int(BigEndian.u32(b, i)), leechers: Int(BigEndian.u32(b, i + 8)),
+                                  completed: Int(BigEndian.u32(b, i + 4))))
+            i += 12
+        }
+        guard out.count == count else { throw TrackerError.malformed }
+        return out
+    }
 }

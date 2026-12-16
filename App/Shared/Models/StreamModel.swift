@@ -23,6 +23,7 @@ final class StreamModel: ObservableObject {
     private var session: TorrentSession?
     private weak var library: LibraryStore?
     private var startedAt = Date()
+    private var hasPlayed = false
     private var clock: Timer?
     private var preparing = false
 
@@ -67,6 +68,14 @@ final class StreamModel: ObservableObject {
 
     func stop() {
         DebugLog.log("StreamModel stop")
+        if session != nil && !hasPlayed {
+            // Closed without a frame playing: an error, or gave up waiting.
+            if errorMessage != nil {
+                PlayOutcomes.record(request.magnet.infoHashHex, .failed)
+            } else if Date().timeIntervalSince(startedAt) > 20 {
+                PlayOutcomes.record(request.magnet.infoHashHex, .stalled)
+            }
+        }
         clock?.invalidate()
         clock = nil
         session?.onStats = nil
@@ -212,6 +221,10 @@ final class StreamModel: ObservableObject {
     /// Saved by the players every few seconds and when the screen closes.
     func savePosition(_ seconds: Double, duration: Double) {
         guard let file else { return }
+        if seconds > 1 && !hasPlayed {
+            hasPlayed = true
+            PlayOutcomes.record(request.magnet.infoHashHex, .played)
+        }
         library?.updatePlayback(request.magnet.infoHashHex, fileIndex: file.index, fileName: file.name, position: seconds, duration: duration)
     }
 

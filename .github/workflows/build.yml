@@ -125,6 +125,20 @@ jobs:
           echo "----- events -----"; cat playthrough/events.log || echo "(no log)"
           echo "----- stdout (tail) -----"; tail -n 40 playthrough/stdout.txt || true
 
+      - name: Search screenshot (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          APP="build/mac/Build/Products/Release/Latto.app"
+          pkill -x Latto || true
+          export LATTO_DEBUG_LOG="$PWD/playthrough/search.log"
+          LATTO_AUTOSEARCH="sintel" "$APP/Contents/MacOS/Latto" > /dev/null 2>&1 &
+          PID=$!
+          sleep 12; screencapture -x playthrough/search-12s.png || true
+          sleep 13; screencapture -x playthrough/search-25s.png || true
+          kill $PID 2>/dev/null || true
+          cat playthrough/search.log || true
+
       - name: Upload play-through
         if: always()
         uses: actions/upload-artifact@v4

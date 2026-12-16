@@ -124,12 +124,17 @@ struct ResultRow: View {
     var openedNote: String? = nil
     /// The one opened most recently in this search.
     var isLatest = false
+    /// Will it play: score, label and reasons. nil hides the badge.
+    var playability: Playability? = nil
+    /// The live swarm check for this row hasn't answered yet.
+    var checking = false
     let onPlay: () -> Void
 
     var body: some View {
         Button(action: onPlay) { EmptyView() }
-            .buttonStyle(ResultRowStyle(result: result, isBestMatch: isBestMatch, openedNote: openedNote, isLatest: isLatest))
-            .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes)), \(result.seeders) seeders\(openedNote.map { ", \($0)" } ?? "")")
+            .buttonStyle(ResultRowStyle(result: result, isBestMatch: isBestMatch, openedNote: openedNote, isLatest: isLatest,
+                                        playability: playability, checking: checking))
+            .accessibilityLabel("\(result.name), \(ByteFormat.string(result.sizeBytes))\(playability.map { ", \($0.label), score \($0.score), \($0.detail)" } ?? ", \(result.seeders) seeders")\(openedNote.map { ", \($0)" } ?? "")")
             .accessibilityHint("Starts streaming")
     }
 }
@@ -142,6 +147,8 @@ struct ResultRowStyle: ButtonStyle {
     let isBestMatch: Bool
     let openedNote: String?
     let isLatest: Bool
+    var playability: Playability? = nil
+    var checking = false
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
@@ -150,14 +157,19 @@ struct ResultRowStyle: ButtonStyle {
         let border: Color = pressed ? Theme.pressed : visited ? Color.white.opacity(isLatest ? 0.95 : 0.55) : Theme.hairline
         return HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                if visited {
-                    Label(openedNote ?? "Opened just now", systemImage: isLatest ? "play.circle.fill" : "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                } else if isBestMatch {
-                    Label("Best match", systemImage: "checkmark.seal.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
+                HStack(spacing: 10) {
+                    if let playability { PlayabilityBadge(value: playability, checking: checking) }
+                    if visited {
+                        Label(openedNote ?? "Opened just now", systemImage: isLatest ? "play.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    } else if isBestMatch {
+                        Label("Best match", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                    }
                 }
                 Text(result.name)
                     .font(.system(size: 15, weight: .semibold))
@@ -165,8 +177,14 @@ struct ResultRowStyle: ButtonStyle {
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                FlowTags(result: result)
+                FlowTags(result: result, liveSeeders: playability?.isLive == true ? playability?.seeders : nil)
                     .opacity(visited && !pressed ? 0.75 : 1)
+                if let playability, !playability.detail.isEmpty {
+                    Text(checking ? "Checking who's seeding…" : playability.detail)
+                        .font(.lattoCaption)
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                }
             }
             Image(systemName: visited && !pressed ? "arrow.counterclockwise" : "play.fill")
                 .font(.system(size: 17, weight: .bold))
@@ -189,6 +207,8 @@ struct ResultRowStyle: ButtonStyle {
 
 struct FlowTags: View {
     let result: SearchResult
+    /// Seeders counted by the trackers just now; replaces the site's count when known.
+    var liveSeeders: Int? = nil
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) { tags }
@@ -202,12 +222,55 @@ struct FlowTags: View {
     @ViewBuilder private var primaryTags: some View {
         if let q = result.quality { Tag(text: q, tint: .white) }
         if result.sizeBytes > 0 { Tag(text: ByteFormat.string(result.sizeBytes)) }
-        Tag(text: "\(result.seeders)", systemImage: "arrow.up", tint: result.seeders > 0 ? Theme.success : Theme.textTertiary)
+        let seeders = liveSeeders ?? result.seeders
+        Tag(text: "\(seeders)", systemImage: "arrow.up", tint: seeders > 0 ? Theme.success : Theme.textTertiary)
     }
 
     @ViewBuilder private var tags: some View {
         primaryTags
         Tag(text: result.source, systemImage: "antenna.radiowaves.left.and.right")
+    }
+}
+
+/// "Plays now · 92" with a four-bar meter, coloured by how likely it is to play.
+struct PlayabilityBadge: View {
+    let value: Playability
+    var checking = false
+
+    static func color(_ tier: Playability.Tier) -> Color {
+        switch tier {
+        case .great: return Theme.success
+        case .likely: return Theme.accent
+        case .slow: return Theme.warning
+        case .dead: return Theme.danger
+        }
+    }
+
+    var body: some View {
+        let tint = checking ? Theme.textTertiary : Self.color(value.tier)
+        let bars = checking ? 0 : value.tier.rawValue + 1
+        HStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(0..<4, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(i < bars ? tint : Color.white.opacity(0.18))
+                        .frame(width: 3, height: CGFloat(5 + i * 3))
+                }
+            }
+            .frame(height: 14, alignment: .bottom)
+            Text(checking ? "Checking" : "\(value.label) · \(value.score)")
+                .font(.system(size: 12, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(tint.opacity(0.14), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(checking ? "Checking seeders" : "\(value.label), \(value.score) out of 100")
     }
 }
 
