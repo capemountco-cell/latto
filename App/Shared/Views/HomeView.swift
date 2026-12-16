@@ -10,6 +10,9 @@ struct HomeView: View {
     @State private var path: [SearchQuery] = []
     @State private var showMagnetSheet = false
     @StateObject private var clipboard = ClipboardMagnet()
+    /// The paste button hides while typing: the keyboard would push it up against the
+    /// search field, and the field takes a pasted magnet anyway.
+    @State private var keyboardUp = false
     @Environment(\.scenePhase) private var scenePhase
     #if os(macOS)
     /// The Mac app stays visible while you copy in a browser, so check now and then.
@@ -36,8 +39,10 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                if clipboard.available {
-                    footer.transition(.move(edge: .bottom).combined(with: .opacity))
+                if clipboard.available && !keyboardUp {
+                    footer
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .navigationDestination(for: SearchQuery.self) { q in
@@ -48,10 +53,13 @@ struct HomeView: View {
             #endif
             .sheet(isPresented: $showMagnetSheet) { MagnetEntrySheet() }
             .animation(.easeOut(duration: 0.2), value: clipboard.available)
+            .animation(.easeOut(duration: 0.15), value: keyboardUp)
             .onAppear { clipboard.refresh() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { clipboard.refresh() } }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in clipboard.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
             #else
             .onReceive(clipTimer) { _ in clipboard.refresh() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in clipboard.refresh() }
