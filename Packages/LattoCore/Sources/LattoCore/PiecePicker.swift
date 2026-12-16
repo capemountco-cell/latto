@@ -187,6 +187,14 @@ public final class PiecePicker {
         return nil
     }
 
+    /// How much of a piece is here, 0…1: blocks received so far, or 1 once verified.
+    public func pieceFraction(_ index: Int) -> Double {
+        guard index >= 0, index < pieceCount else { return 0 }
+        if have[index] { return 1 }
+        guard let entry = inFlight[index], !entry.blocks.isEmpty else { return 0 }
+        return Double(entry.doneCount) / Double(entry.blocks.count)
+    }
+
     public func pieceVerified(_ index: Int) {
         have[index] = true
         inFlight[index] = nil

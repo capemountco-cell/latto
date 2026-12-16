@@ -229,11 +229,14 @@ final class PiecePickerTests: XCTestCase {
         let reqs = p.nextRequests(peer: 7, peerHas: { $0 == 3 }, max: 10, now: 0)
         // Last piece is short: 32768 - 1000 = 31768 bytes → 2 blocks.
         XCTAssertEqual(reqs.map(\.length), [16384, 15384])
+        XCTAssertEqual(p.pieceFraction(3), 0)
         XCTAssertNil(p.blockReceived(piece: 3, begin: 0, data: Data(repeating: 1, count: 16384)))
+        XCTAssertEqual(p.pieceFraction(3), 0.5)
         let full = p.blockReceived(piece: 3, begin: 16384, data: Data(repeating: 2, count: 15384))
         XCTAssertEqual(full?.count, 31768)
         p.pieceVerified(3)
         XCTAssertTrue(p.have[3])
+        XCTAssertEqual(p.pieceFraction(3), 1)
         XCTAssertTrue(p.nextRequests(peer: 7, peerHas: { $0 == 3 }, max: 10, now: 0).isEmpty)
     }
 

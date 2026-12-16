@@ -17,6 +17,25 @@ protocol PlaybackControlling: ObservableObject {
     func togglePlay()
     func skip(_ seconds: Double)
     func seek(to fraction: Float)
+    /// 0…1, remembered between films.
+    var volume: Float { get }
+    var isMuted: Bool { get }
+    func setVolume(_ value: Float)
+    func toggleMute()
+}
+
+/// Volume and mute carry over from one film to the next.
+enum PlayerAudioPrefs {
+    private static let volumeKey = "player.volume"
+    private static let mutedKey = "player.muted"
+    static var volume: Float {
+        get { UserDefaults.standard.object(forKey: volumeKey) == nil ? 1 : UserDefaults.standard.float(forKey: volumeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: volumeKey) }
+    }
+    static var muted: Bool {
+        get { UserDefaults.standard.bool(forKey: mutedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: mutedKey) }
+    }
 }
 
 enum TimeFormat {
@@ -38,6 +57,10 @@ final class NativePlayerController: PlaybackControlling {
     @Published var timeText = "0:00"
     @Published var remainingText = "--:--"
     @Published var isExternal = false
+    /// Name of the AirPlay device when playing on one.
+    @Published var externalName = "TV"
+    @Published var volume: Float = PlayerAudioPrefs.volume
+    @Published var isMuted = PlayerAudioPrefs.muted
     #if os(iOS)
     weak var pip: AVPictureInPictureController?
     #endif
@@ -61,6 +84,8 @@ final class NativePlayerController: PlaybackControlling {
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         #endif
         player.automaticallyWaitsToMinimizeStalling = true
+        player.volume = volume
+        player.isMuted = isMuted
         load(urls.local, at: resumeAt)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -95,6 +120,11 @@ final class NativePlayerController: PlaybackControlling {
 
     private func externalChanged(_ active: Bool) {
         isExternal = active
+        #if os(iOS)
+        if active, let out = AVAudioSession.sharedInstance().currentRoute.outputs.first(where: { $0.portType == .airPlay }) {
+            externalName = out.portName
+        }
+        #endif
         guard active, !usingNetworkURL, let network = urls.network else { return }
         usingNetworkURL = true
         let t = player.currentTime().seconds
@@ -138,6 +168,19 @@ final class NativePlayerController: PlaybackControlling {
     func seek(to fraction: Float) {
         guard duration > 0 else { return }
         player.seek(to: CMTime(seconds: Double(max(0, min(1, fraction))) * duration, preferredTimescale: 600))
+    }
+
+    func setVolume(_ value: Float) {
+        volume = max(0, min(1, value))
+        player.volume = volume
+        if isMuted && volume > 0 { isMuted = false; player.isMuted = false; PlayerAudioPrefs.muted = false }
+        PlayerAudioPrefs.volume = volume
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        player.isMuted = isMuted
+        PlayerAudioPrefs.muted = isMuted
     }
 
     func teardown() {
@@ -245,6 +288,10 @@ final class VLCController: PlaybackControlling {
     @Published var timeText = "0:00"
     @Published var remainingText = "--:--"
     @Published var isBuffering = true
+    @Published var volume: Float = PlayerAudioPrefs.volume
+    @Published var isMuted = PlayerAudioPrefs.muted
+    /// VLC ignores volume until its audio output exists, so it is applied once playback starts.
+    private var audioApplied = false
     private var timer: Timer?
     private var resumeAt: Double?
     private var resumed = false
@@ -284,6 +331,7 @@ final class VLCController: PlaybackControlling {
             resumed = true
             player.time = VLCTime(int: Int32(r * 1000))
         }
+        if !audioApplied && player.isPlaying { audioApplied = true; applyAudio() }
         if player.state == .ended || player.state == .stopped { wantsPlay = false }
         if now.timeIntervalSince(lastSaved) > 5, seconds > 0 {
             lastSaved = now
@@ -306,6 +354,25 @@ final class VLCController: PlaybackControlling {
     func seek(to fraction: Float) {
         player.position = max(0, min(1, fraction))
         lastAdvance = Date()
+    }
+
+    private func applyAudio() {
+        // VLC's scale is 0…200 with 100 as the file's own level.
+        player.audio?.volume = Int32((volume * 100).rounded())
+        player.audio?.isMuted = isMuted
+    }
+
+    func setVolume(_ value: Float) {
+        volume = max(0, min(1, value))
+        if isMuted && volume > 0 { isMuted = false; PlayerAudioPrefs.muted = false }
+        PlayerAudioPrefs.volume = volume
+        applyAudio()
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        PlayerAudioPrefs.muted = isMuted
+        applyAudio()
     }
 
     func teardown() {
@@ -343,26 +410,29 @@ struct VLCSurface: NSViewRepresentable {
 
 // MARK: Full-screen player screen
 
-/// Video edge to edge. Controls stay hidden until a tap, click or mouse move,
-/// then fade out again after a few seconds.
+/// Video edge to edge. Controls stay hidden while the film plays; a tap, click or
+/// mouse move brings up the bar, which fades out again 2.5 s after the last touch.
+/// It stays up while paused, while a slider is being dragged and while `holdControls` is set.
 struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>: View {
     @ObservedObject var controller: Controller
     let title: String
     let subtitle: String
     let canChooseFile: Bool
+    let holdControls: Bool
     let onChooseFile: () -> Void
     let onClose: () -> Void
     let surface: () -> Surface
-    /// AirPlay / Picture in Picture buttons, when the engine supports them.
+    /// AirPlay / Picture in Picture buttons, right side of the bar.
     let extraButtons: () -> Extra
 
-    init(controller: Controller, title: String, subtitle: String, canChooseFile: Bool,
+    init(controller: Controller, title: String, subtitle: String, canChooseFile: Bool, holdControls: Bool = false,
          onChooseFile: @escaping () -> Void, onClose: @escaping () -> Void,
          @ViewBuilder surface: @escaping () -> Surface, @ViewBuilder extraButtons: @escaping () -> Extra) {
         self.controller = controller
         self.title = title
         self.subtitle = subtitle
         self.canChooseFile = canChooseFile
+        self.holdControls = holdControls
         self.onChooseFile = onChooseFile
         self.onClose = onClose
         self.surface = surface
@@ -371,7 +441,12 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
 
     @State private var visible = false
     @State private var scrubbing: Float?
+    @State private var adjustingVolume = false
+    @State private var barWidth: CGFloat = 1000
     @State private var hideTask: Task<Void, Never>?
+    #if os(macOS)
+    @State private var isFullScreen = false
+    #endif
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -381,7 +456,7 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
             Color.clear
                 .contentShape(Rectangle())
                 #if os(macOS)
-                .onTapGesture(count: 2) { NSApp.keyWindow?.toggleFullScreen(nil) }
+                .onTapGesture(count: 2) { toggleFullScreen() }
                 #endif
                 .onTapGesture { visible ? hide() : show() }
             if controller.isBuffering {
@@ -394,6 +469,8 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         .onContinuousHover { phase in
             if case .active = phase { show() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in isFullScreen = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in isFullScreen = false }
         #endif
         .focusable()
         .focusEffectDisabled()
@@ -401,6 +478,8 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         .onKeyPress(.space) { controller.togglePlay(); show(); return .handled }
         .onKeyPress(.leftArrow) { controller.skip(-10); show(); return .handled }
         .onKeyPress(.rightArrow) { controller.skip(10); show(); return .handled }
+        .onKeyPress(.upArrow) { controller.setVolume(controller.volume + 0.1); show(); return .handled }
+        .onKeyPress(.downArrow) { controller.setVolume(controller.volume - 0.1); show(); return .handled }
         .onKeyPress(.escape) {
             #if os(macOS)
             if let w = NSApp.keyWindow, w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } else { onClose() }
@@ -409,17 +488,22 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
             #endif
             return .handled
         }
+        .onKeyPress(characters: CharacterSet(charactersIn: "mM")) { _ in controller.toggleMute(); show(); return .handled }
         #if os(macOS)
-        .onKeyPress(characters: CharacterSet(charactersIn: "fF")) { _ in NSApp.keyWindow?.toggleFullScreen(nil); return .handled }
+        .onKeyPress(characters: CharacterSet(charactersIn: "fF")) { _ in toggleFullScreen(); return .handled }
         #endif
         .onAppear {
             focused = true
             #if os(macOS)
+            isFullScreen = NSApp.keyWindow?.styleMask.contains(.fullScreen) ?? false
             NSCursor.setHiddenUntilMouseMoves(true)
             #endif
         }
         .onChange(of: controller.isPlaying) { _, playing in
             if !playing { show(autoHide: false) } else if visible { scheduleHide() }
+        }
+        .onChange(of: holdControls) { _, hold in
+            if hold { show(autoHide: false) } else { scheduleHide() }
         }
         #if os(iOS)
         .statusBarHidden(true)
@@ -431,9 +515,9 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         ZStack {
             // Soft top and bottom shades keep the controls readable on bright scenes.
             VStack {
-                LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).frame(height: 140)
+                LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).frame(height: 130)
                 Spacer()
-                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 180)
+                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom).frame(height: 170)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -447,69 +531,113 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
                             Text(subtitle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                         }
                     }
-                    Spacer(minLength: 8)
-                    extraButtons()
-                    if canChooseFile {
-                        GlassIconButton(systemName: "list.bullet", label: "Choose file") { onChooseFile() }
-                    }
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
                 Spacer()
-                HStack(spacing: 40) {
-                    roundButton("gobackward.10", label: "Back 10 seconds", size: 56) { controller.skip(-10) }
-                    roundButton(controller.isPlaying ? "pause.fill" : "play.fill", label: controller.isPlaying ? "Pause" : "Play", size: 76) { controller.togglePlay() }
-                    roundButton("goforward.10", label: "Forward 10 seconds", size: 56) { controller.skip(10) }
-                }
-                Spacer()
 
-                VStack(spacing: 6) {
-                    Slider(value: Binding(get: { Double(scrubbing ?? controller.position) }, set: { scrubbing = Float($0) }), in: 0...1) { editing in
-                        if editing {
-                            hideTask?.cancel()
-                        } else {
-                            if let s = scrubbing { controller.seek(to: s) }
-                            scrubbing = nil
-                            scheduleHide()
-                        }
-                    }
-                    .tint(.white)
-                    .frame(minHeight: 44)
-                    HStack {
+                VStack(spacing: 2) {
+                    HStack(spacing: 12) {
                         Text(controller.timeText)
-                        Spacer()
+                        Slider(value: Binding(get: { Double(scrubbing ?? controller.position) }, set: { scrubbing = Float($0) }), in: 0...1) { editing in
+                            if editing {
+                                hideTask?.cancel()
+                            } else {
+                                if let s = scrubbing { controller.seek(to: s) }
+                                scrubbing = nil
+                                scheduleHide()
+                            }
+                        }
+                        .tint(.white)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("Playback position")
                         Text(controller.remainingText)
                     }
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.85))
+
+                    // Narrow screens (iPhone portrait) keep mute and use the hardware buttons for level.
+                    controlRow(showVolumeSlider: barWidth >= 560)
+                        .background(GeometryReader { g in
+                            Color.clear
+                                .onAppear { barWidth = g.size.width }
+                                .onChange(of: g.size.width) { _, w in barWidth = w }
+                        })
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
             }
         }
     }
 
-    private func roundButton(_ icon: String, label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+    private func controlRow(showVolumeSlider: Bool) -> some View {
+        HStack(spacing: 4) {
+            barButton(controller.isPlaying ? "pause.fill" : "play.fill", label: controller.isPlaying ? "Pause" : "Play", size: 22) { controller.togglePlay() }
+            barButton("gobackward.10", label: "Back 10 seconds") { controller.skip(-10) }
+            barButton("goforward.10", label: "Forward 10 seconds") { controller.skip(10) }
+            barButton(speakerIcon, label: controller.isMuted ? "Unmute" : "Mute") { controller.toggleMute() }
+                .padding(.leading, 8)
+            if showVolumeSlider {
+                Slider(value: Binding(get: { Double(controller.isMuted ? 0 : controller.volume) }, set: { controller.setVolume(Float($0)) }), in: 0...1) { editing in
+                    adjustingVolume = editing
+                    if editing { hideTask?.cancel() } else { scheduleHide() }
+                }
+                .tint(.white)
+                .frame(width: 120)
+                .frame(minHeight: 44)
+                .opacity(controller.isMuted ? 0.45 : 1)
+                .accessibilityLabel("Volume")
+                Text("\(Int(((controller.isMuted ? 0 : controller.volume) * 100).rounded()))%")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 40, alignment: .leading)
+                    .padding(.leading, 6)
+            }
+            Spacer(minLength: 8)
+            extraButtons()
+            if canChooseFile {
+                barButton("list.bullet", label: "Choose file") { onChooseFile() }
+            }
+            #if os(macOS)
+            barButton(isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      label: isFullScreen ? "Exit full screen" : "Full screen") { toggleFullScreen() }
+            #endif
+        }
+    }
+
+    private var speakerIcon: String {
+        if controller.isMuted || controller.volume == 0 { return "speaker.slash.fill" }
+        if controller.volume < 0.34 { return "speaker.wave.1.fill" }
+        if controller.volume < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    private func barButton(_ icon: String, label: String, size: CGFloat = 18, action: @escaping () -> Void) -> some View {
         Button {
             action()
-            scheduleHide()
+            show()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: size * 0.38, weight: .semibold))
+                .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .background(Color.black.opacity(0.35), in: Circle())
-                .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
-                .contentShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
+    #if os(macOS)
+    private func toggleFullScreen() {
+        NSApp.keyWindow?.toggleFullScreen(nil)
+    }
+    #endif
+
     private func show(autoHide: Bool = true) {
         visible = true
-        if autoHide && controller.isPlaying { scheduleHide() } else { hideTask?.cancel() }
+        if autoHide && controller.isPlaying && !holdControls { scheduleHide() } else { hideTask?.cancel() }
     }
 
     private func hide() {
@@ -524,8 +652,27 @@ struct PlayerScreen<Controller: PlaybackControlling, Surface: View, Extra: View>
         hideTask?.cancel()
         hideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, controller.isPlaying, scrubbing == nil else { return }
+            guard !Task.isCancelled, controller.isPlaying, scrubbing == nil, !adjustingVolume, !holdControls else { return }
             hide()
         }
+    }
+}
+
+/// Small icon button that matches the player bar (44 pt target, no background).
+struct PlayerBarIcon: View {
+    let systemName: String
+    let label: String
+    var tint: Color = .white
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }

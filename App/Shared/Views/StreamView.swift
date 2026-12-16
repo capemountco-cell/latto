@@ -39,72 +39,135 @@ struct StreamView: View {
 
     // MARK: Loading
 
+    /// Compact start screen: one ring with the real percentage, a four-step bar
+    /// (Peers · Info · Buffer · Play), live peers and speed, and the file being opened.
     private var loadingState: some View {
         ZStack {
+            RadialGradient(colors: [Color(red: 0x0E / 255, green: 0x1A / 255, blue: 0x2E / 255), Color(red: 0x05 / 255, green: 0x07 / 255, blue: 0x0C / 255), .black],
+                           center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: 560)
+                .ignoresSafeArea()
             if let poster = model.request.posterURL, let u = URL(string: poster) {
                 AsyncImage(url: u) { phase in
                     if let image = phase.image {
-                        image.resizable().scaledToFill().blur(radius: 40).opacity(0.35).scaleEffect(1.2)
+                        image.resizable().scaledToFill().blur(radius: 50).opacity(0.22).scaleEffect(1.2)
                     }
                 }
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
-            AuroraBackdrop(intensity: 0.8)
             VStack(spacing: 0) {
                 HStack {
                     GlassIconButton(systemName: "xmark", label: "Cancel") { close() }
                     Spacer()
+                    statsPill
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.top, 8)
-                Spacer()
+
+                Spacer(minLength: 16)
                 VStack(spacing: 28) {
-                    OrbitLoader(progress: model.progress)
-                    VStack(spacing: 10) {
+                    ProgressRing(fraction: model.loading.fraction, label: ringLabel)
+                    VStack(spacing: 6) {
                         Text(model.statusTitle)
-                            .font(.lattoTitle)
+                            .font(.system(size: 22, weight: .semibold))
+                            .tracking(-0.3)
                             .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
                             .contentTransition(.opacity)
                             .animation(.easeInOut, value: model.statusTitle)
-                        Text(model.statusSubtitle)
-                            .font(.lattoBody)
-                            .foregroundStyle(Theme.textTertiary)
+                        Text(model.statusDetail)
+                            .font(.system(size: 15).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.62))
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 320)
-                    }
-                    VStack(spacing: 10) {
-                        Text(model.title)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.05), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
-                        Text("\(Int(model.elapsed))s · \(model.request.magnet.infoHashHex.prefix(12))…")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .tracking(1.5)
-                            .foregroundStyle(.white.opacity(0.3))
                     }
+                    StepBar(progress: model.loading).frame(width: 280)
                 }
-                .padding(.horizontal, 24)
-                Spacer()
+                .padding(.horizontal, 20)
+                Spacer(minLength: 16)
+
                 VStack(spacing: 12) {
-                    StatusHUD(items: hudItems(compact: false), live: model.stats.connectedPeers > 0)
-                    if let info = model.info, info.playableFiles.count > 1 {
-                        Button { model.showFilePicker = true } label: { Label("Choose file", systemImage: "list.bullet") }
-                            .buttonStyle(PillButtonStyle(variant: .secondary))
-                    }
-                    Button { close() } label: { Label("Cancel", systemImage: "xmark") }
-                        .buttonStyle(PillButtonStyle(variant: .secondary))
+                    fileCard
+                    Text(model.footnote)
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.56))
+                        .multilineTextAlignment(.center)
                 }
-                .padding(.horizontal, Theme.pagePadding)
+                .frame(maxWidth: 440)
+                .padding(.horizontal, 20)
                 .padding(.bottom, 16)
-                .frame(maxWidth: 520)
             }
         }
+    }
+
+    private var ringLabel: String {
+        switch model.loading.step {
+        case .peers, .info: return "starting"
+        case .buffer: return "buffered"
+        case .play: return "ready"
+        }
+    }
+
+    private var statsPill: some View {
+        let peers = model.stats.connectedPeers
+        return HStack(spacing: 8) {
+            Circle().fill(peers > 0 ? Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255) : Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255))
+                .frame(width: 8, height: 8)
+            Text("\(peers) peer\(peers == 1 ? "" : "s")")
+            Text("·").foregroundStyle(.white.opacity(0.35))
+            Text(model.stats.downloadRate > 0 ? ByteFormat.rate(model.stats.downloadRate) : "— MB/s")
+        }
+        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(Color.white.opacity(0.06), in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var fileCard: some View {
+        let many = (model.info?.playableFiles.count ?? 0) > 1
+        return Button {
+            if many { model.showFilePicker = true }
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(red: 0x1F / 255, green: 0x2A / 255, blue: 0x44 / 255), Color(red: 0x0B / 255, green: 0x0F / 255, blue: 0x18 / 255)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    if let poster = model.request.posterURL, let u = URL(string: poster) {
+                        AsyncImage(url: u) { phase in
+                            if let image = phase.image { image.resizable().scaledToFill() }
+                        }
+                    }
+                    Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(width: 40, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.file?.name ?? model.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !model.fileDetail.isEmpty {
+                        Text(model.fileDetail).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if many {
+                    Text("Change").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!many)
+        .accessibilityHint(many ? "Choose another file" : "")
     }
 
     private func errorState(_ message: String) -> some View {
@@ -124,14 +187,66 @@ struct StreamView: View {
                 .frame(maxWidth: 520)
         }
     }
+}
 
-    private func hudItems(compact: Bool) -> [(String, String)] {
-        let s = model.stats
-        var items: [(String, String)] = [("person.2.fill", "\(s.connectedPeers)")]
-        items.append(("arrow.down", ByteFormat.rate(s.downloadRate)))
-        if s.activeWebSeeds > 0 && !compact { items.append(("globe", "web seed")) }
-        if model.file != nil { items.append(("chart.bar.fill", "\(Int(s.fileProgress * 100))%")) }
-        return items
+/// Big ring with the real start-up percentage.
+struct ProgressRing: View {
+    let fraction: Double
+    let label: String
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.08), lineWidth: 6)
+            Circle()
+                .trim(from: 0, to: max(0.005, fraction))
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.4), value: fraction)
+            VStack(spacing: 2) {
+                Text("\(Int((fraction * 100).rounded(.down)))%")
+                    .font(.system(size: 44, weight: .bold).monospacedDigit())
+                    .tracking(-1.5)
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.3), value: Int(fraction * 100))
+                Text(label.uppercased())
+                    .font(.system(size: 12, weight: .semibold))
+                    .tracking(2)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .frame(width: 176, height: 176)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading, \(Int(fraction * 100)) percent")
+    }
+}
+
+/// Peers · Info · Buffer · Play, each with its own little bar.
+struct StepBar: View {
+    let progress: LoadingProgress
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(LoadingProgress.Step.allCases, id: \.self) { step in
+                let fill = progress.fill(of: step)
+                let past = step.rawValue < progress.step.rawValue
+                VStack(spacing: 8) {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.10))
+                            Capsule().fill(past ? Color.white.opacity(0.85) : Theme.accent)
+                                .frame(width: g.size.width * fill)
+                                .animation(.easeOut(duration: 0.4), value: fill)
+                        }
+                    }
+                    .frame(height: 4)
+                    Text(step.label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(step == progress.step ? .white : past ? .white.opacity(0.70) : .white.opacity(0.52))
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(progress.step.rawValue + 1) of 4, \(progress.step.label)")
     }
 }
 
@@ -177,26 +292,40 @@ struct NativePlayerHost: View {
                      canChooseFile: (model.info?.playableFiles.count ?? 0) > 1,
                      onChooseFile: { model.showFilePicker = true },
                      onClose: onClose) {
-            NativeVideoSurface(controller: controller)
-        } extraButtons: {
-            HStack(spacing: 12) {
+            ZStack {
+                NativeVideoSurface(controller: controller)
                 if controller.isExternal {
-                    Label("On TV", systemImage: "tv").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
+                    // The picture is on the TV; this screen becomes the remote.
+                    Color.black.opacity(0.75)
+                    VStack(spacing: 10) {
+                        Image(systemName: "tv").font(.system(size: 40, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                        Text("Playing on \(controller.externalName)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        } extraButtons: {
+            HStack(spacing: 4) {
+                if controller.isExternal {
+                    Label("On \(controller.externalName)", systemImage: "tv")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.accent.opacity(0.15), in: Capsule())
+                        .padding(.trailing, 4)
                 }
                 #if os(iOS)
-                if AVPictureInPictureController.isPictureInPictureSupported() {
-                    GlassIconButton(systemName: "pip.enter", label: "Picture in Picture") { controller.pip?.startPictureInPicture() }
-                }
                 AirPlayButton()
                     .frame(width: 44, height: 44)
-                    .background(Material.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
                     .accessibilityLabel("AirPlay")
+                if AVPictureInPictureController.isPictureInPictureSupported() {
+                    PlayerBarIcon(systemName: "pip.enter", label: "Picture in Picture") { controller.pip?.startPictureInPicture() }
+                }
                 #else
                 AirPlayButton(player: controller.player)
                     .frame(width: 44, height: 44)
-                    .background(Material.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
                     .accessibilityLabel("AirPlay")
                 #endif
             }
@@ -219,19 +348,53 @@ struct VLCPlayerHost: View {
         })
     }
 
+    @State private var showAirPlayHelp = false
+
     var body: some View {
         PlayerScreen(controller: controller, title: model.title, subtitle: model.file?.name ?? "",
                      canChooseFile: (model.info?.playableFiles.count ?? 0) > 1,
+                     holdControls: showAirPlayHelp,
                      onChooseFile: { model.showFilePicker = true },
                      onClose: onClose) {
             VLCSurface(controller: controller)
         } extraButtons: {
-            EmptyView()
+            PlayerBarIcon(systemName: "airplayvideo", label: "AirPlay") { showAirPlayHelp = true }
+                .popover(isPresented: $showAirPlayHelp, arrowEdge: .top) {
+                    AirPlayHelp(reason: model.compatReason)
+                        .presentationCompactAdaptation(.popover)
+                }
         }
         .onDisappear { controller.teardown() }
     }
 }
 #endif
+
+/// Shown by the AirPlay button when the file plays in the compatibility player,
+/// which can't hand video to an AirPlay receiver.
+struct AirPlayHelp: View {
+    let reason: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("AirPlay isn't available for this file", systemImage: "airplayvideo")
+                .font(.system(size: 15, weight: .semibold))
+            Text("It plays in the compatibility player because \(reason ?? "Apple's player doesn't support this format"). That player can't send video to an AirPlay device.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #if os(iOS)
+            Text("To watch on a TV, open Control Center and choose Screen Mirroring.")
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            #else
+            Text("To watch on a TV, choose Screen Mirroring in Control Center in the menu bar.")
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            #endif
+        }
+        .padding(16)
+        .frame(width: 300)
+    }
+}
 
 struct FilePickerSheet: View {
     let info: TorrentInfo

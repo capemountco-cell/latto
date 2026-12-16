@@ -2,32 +2,6 @@
 import Foundation
 import Network
 
-public enum StreamPhase: Equatable, Sendable {
-    case connecting
-    case fetchingMetadata
-    case buffering
-    case streaming
-    case complete
-    case failed(String)
-}
-
-public struct TorrentStats: Equatable, Sendable {
-    public var phase: StreamPhase = .connecting
-    public var name: String = ""
-    public var downloadRate: Double = 0
-    public var connectedPeers: Int = 0
-    public var knownPeers: Int = 0
-    public var activeWebSeeds: Int = 0
-    public var metadataProgress: Double = 0
-    public var fileProgress: Double = 0
-    public var downloadedBytes: Int64 = 0
-    public var bufferedAhead: Int64 = 0
-    public var selectedFile: Int?
-    /// The first pieces of the selected file are on disk, so a player can open it.
-    public var headReady: Bool = false
-    public init() {}
-}
-
 /// A single torrent being streamed: finds peers, fetches metadata, downloads
 /// pieces in play-head order and serves byte ranges to the local HTTP server.
 /// All state lives on `queue`.
@@ -546,6 +520,8 @@ public final class TorrentSession: @unchecked Sendable {
             s.bufferedAhead = contiguousBytes(info: info, picker: picker, file: file, from: readerOffset)
             let head = range.lowerBound
             s.headReady = range.isEmpty || picker.have[head]
+            s.headProgress = range.isEmpty ? 1 : picker.pieceFraction(head)
+            s.headBytes = range.isEmpty ? 0 : Int64(picker.pieceSize(head))
             if picker.wantedComplete { s.phase = .complete }
             else if s.headReady { s.phase = .streaming }
             else { s.phase = .buffering }

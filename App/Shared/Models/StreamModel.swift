@@ -14,7 +14,11 @@ final class StreamModel: ObservableObject {
     @Published var playerKind: PlayerKind = .native
     @Published var showFilePicker = false
     @Published var errorMessage: String?
+    /// Why this file went to the compatibility player instead of Apple's (shown by its AirPlay button).
+    @Published var compatReason: String?
     @Published var elapsed: TimeInterval = 0
+    /// The ring and four-step bar on the loading screen.
+    @Published var loading = LoadingProgress(stats: TorrentStats(), fileChosen: false)
 
     private var session: TorrentSession?
     private weak var library: LibraryStore?
@@ -94,6 +98,8 @@ final class StreamModel: ObservableObject {
 
     private func receive(_ s: TorrentStats) {
         stats = s
+        let fresh = LoadingProgress(stats: s, fileChosen: file != nil && s.selectedFile == file?.index)
+        loading = fresh.atLeast(loading)
         if case .failed(let message) = s.phase { errorMessage = message }
         prepareIfReady()
     }
@@ -109,6 +115,7 @@ final class StreamModel: ObservableObject {
                     do {
                         result = try await TorrentEngine.shared.hlsURLs(session: session, file: file)
                     } catch {
+                        self.compatReason = Self.describe(error)
                         // Codecs the system player can't take (DTS, VP9, …): hand the file to VLC.
                         result = try await TorrentEngine.shared.streamURLs(session: session, file: file)
                         if self.file?.index == file.index { self.playerKind = VLCAvailability.isAvailable ? .vlc : .native }
@@ -124,8 +131,20 @@ final class StreamModel: ObservableObject {
         }
     }
 
+    static func describe(_ error: Error) -> String {
+        if let m = error as? MatroskaError {
+            switch m {
+            case .unsupported(let what): return "it uses \(what), which Apple's player can't take"
+            case .notMatroska: return "the file isn't a standard MKV"
+            case .truncated, .needMore: return "the file's index couldn't be read"
+            }
+        }
+        return error.localizedDescription
+    }
+
     /// The system player refused the stream before it started: try VLC with the raw file.
     func fallbackToVLC() {
+        if compatReason == nil { compatReason = "Apple's player couldn't open this file" }
         guard playerKind == .native, VLCAvailability.isAvailable, let session, let file else {
             if playerKind == .native { errorMessage = "This file's format can't be played." }
             return
@@ -150,38 +169,65 @@ final class StreamModel: ObservableObject {
     }
 
     var statusTitle: String {
-        switch stats.phase {
-        case .connecting: return elapsed > 20 ? "Still looking for peers" : "Finding peers…"
-        case .fetchingMetadata: return "Reading torrent info…"
-        case .buffering: return "Buffering the start…"
-        case .streaming, .complete: return "Starting playback…"
-        case .failed: return "Something went wrong"
+        if case .failed = stats.phase { return "Something went wrong" }
+        switch loading.step {
+        case .peers: return elapsed > 20 ? "Still looking for peers" : "Finding peers"
+        case .info: return file == nil && info != nil ? "Choose a file" : "Reading torrent info"
+        case .buffer: return "Buffering"
+        case .play: return "Starting playback"
         }
     }
 
-    var statusSubtitle: String {
-        switch stats.phase {
-        case .connecting:
-            return elapsed > 20 ? "This torrent may have few seeders. Hang tight, or try another result." : "Asking trackers who has this torrent."
-        case .fetchingMetadata:
-            return "Connected to \(stats.connectedPeers) peer\(stats.connectedPeers == 1 ? "" : "s"). Getting the file list."
-        case .buffering:
-            return "Downloading the first pieces of \(file?.name ?? "the video")."
-        case .streaming, .complete:
-            return "Ready."
-        case .failed(let m):
-            return m
+    /// One line of live numbers under the title.
+    var statusDetail: String {
+        if case .failed(let m) = stats.phase { return m }
+        let peers = "\(stats.connectedPeers) peer\(stats.connectedPeers == 1 ? "" : "s")"
+        switch loading.step {
+        case .peers:
+            return stats.knownPeers > 0 ? "Found \(stats.knownPeers) peers · connecting" : "Asking trackers who has this torrent"
+        case .info:
+            if file == nil && info != nil { return "This torrent has several videos" }
+            return "Connected to \(peers) · file list \(Int(stats.metadataProgress * 100))%"
+        case .buffer:
+            let total = Double(stats.headBytes)
+            let have = total * stats.headProgress
+            var text = "\(Self.mb(have)) of \(Self.mb(total))"
+            if stats.downloadRate > 1024, total > have {
+                text += " · about \(max(1, Int(((total - have) / stats.downloadRate).rounded(.up)))) s left"
+            } else if stats.connectedPeers == 0 {
+                text += " · waiting for peers"
+            }
+            return text
+        case .play:
+            return HLSRemuxer.isCandidate(fileName: file?.name ?? "") && playerKind == .native ? "Reading the video index" : "Opening the player"
         }
     }
 
-    var progress: Double {
-        switch stats.phase {
-        case .connecting: return min(0.15, elapsed / 120)
-        case .fetchingMetadata: return 0.15 + 0.25 * stats.metadataProgress
-        case .buffering: return 0.45
-        case .streaming, .complete: return 1
-        case .failed: return 0
+    var footnote: String {
+        switch loading.step {
+        case .peers: return elapsed > 20 ? "Few seeders? This can take up to a minute." : "Most torrents connect in a few seconds."
+        case .info: return "The file list comes from the peers themselves."
+        case .buffer, .play: return "Playback starts once the first \(Self.mb(Double(stats.headBytes))) is in."
         }
+    }
+
+    static func mb(_ bytes: Double) -> String {
+        let m = bytes / 1_048_576
+        return m >= 10 ? "\(Int(m.rounded())) MB" : String(format: "%.1f MB", m)
+    }
+
+    /// "MKV · 2.4 GB · plays with AirPlay"
+    var fileDetail: String {
+        var parts: [String] = []
+        if let f = file {
+            let ext = (f.name as NSString).pathExtension.uppercased()
+            if !ext.isEmpty { parts.append(ext) }
+            parts.append(ByteFormat.string(f.length))
+            parts.append(playerKind == .native ? "plays with AirPlay" : "compatibility player")
+        } else if let size = request.sizeBytes, size > 0 {
+            parts.append(ByteFormat.string(size))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
