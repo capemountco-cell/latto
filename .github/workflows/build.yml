@@ -1,0 +1,149 @@
+name: Build & Test
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Apple-silicon image (the Intel pool stopped picking jobs up).
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Unit + integration tests (LattoCore)
+        working-directory: Packages/LattoCore
+        env:
+          LATTO_NETWORK_TESTS: "1"
+        run: swift test
+
+      - name: Swarm diagnostic (peers only, does not block the build)
+        working-directory: Packages/LattoCore
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          LATTO_SWARM_TEST: "1"
+        run: swift test --filter SwarmDiagnosticTests 2>&1 | grep -E "\\[swarm\\]|error|passed|failed|skipped"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+
+      - name: Build iOS app (unsigned Release)
+        run: |
+          set -o pipefail
+          xcodebuild -project Latto.xcodeproj -scheme Latto -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build -quiet
+
+      - name: Package .ipa
+        run: |
+          set -e
+          APP="build/ios/Build/Products/Release-iphoneos/Latto.app"
+          test -d "$APP"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry Latto.ipa Payload && rm -rf Payload)
+          ls -lh dist
+
+      - name: Build macOS app (Release, universal)
+        run: |
+          set -o pipefail
+          xcodebuild -project Latto.xcodeproj -scheme LattoMac -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build/mac -clonedSourcePackagesDirPath SourcePackages \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" \
+            build -quiet
+
+      - name: Ad-hoc sign and package .dmg
+        run: |
+          set -e
+          APP="build/mac/Build/Products/Release/Latto.app"
+          test -d "$APP"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --verbose=2 "$APP"
+          rm -rf dmgroot && mkdir dmgroot
+          cp -R "$APP" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "Latto" -srcfolder dmgroot -ov -format UDZO dist/Latto.dmg
+          ls -lh dist
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Latto-iOS-ipa
+          path: dist/Latto.ipa
+          if-no-files-found: error
+
+      - name: Upload .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: Latto-macOS-dmg
+          path: dist/Latto.dmg
+          if-no-files-found: error
+
+      # Plays a public test film in the real Mac app and records what happens:
+      # an event log (player window, full screen, stream start/stop, player status)
+      # and screenshots. Diagnostic only; it can't fail the build.
+      - name: Mac play-through (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          APP="build/mac/Build/Products/Release/Latto.app"
+          mkdir -p playthrough
+          export LATTO_DEBUG_LOG="$PWD/playthrough/events.log"
+          export LATTO_AUTOPLAY='magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
+          "$APP/Contents/MacOS/Latto" > playthrough/stdout.txt 2>&1 &
+          PID=$!
+          for t in 6 12 20 35 60; do
+            sleep $(( t - ${last:-0} )); last=$t
+            screencapture -x "playthrough/shot-${t}s.png" || true
+          done
+          kill $PID 2>/dev/null || true
+          echo "----- events -----"; cat playthrough/events.log || echo "(no log)"
+          echo "----- stdout (tail) -----"; tail -n 40 playthrough/stdout.txt || true
+
+      - name: Search screenshot (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          APP="build/mac/Build/Products/Release/Latto.app"
+          pkill -x Latto || true
+          export LATTO_DEBUG_LOG="$PWD/playthrough/search.log"
+          LATTO_AUTOSEARCH="sintel" "$APP/Contents/MacOS/Latto" > /dev/null 2>&1 &
+          PID=$!
+          sleep 12; screencapture -x playthrough/search-12s.png || true
+          sleep 18; screencapture -x playthrough/search-30s.png || true
+          sleep 15; screencapture -x playthrough/search-45s.png || true
+          kill $PID 2>/dev/null || true
+          cat playthrough/search.log || true
+
+      - name: Upload play-through
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Latto-macOS-playthrough
+          path: playthrough
+          if-no-files-found: ignore
