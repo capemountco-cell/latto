@@ -169,4 +169,11 @@ final class SearchIntentTests: XCTestCase {
                        "https://x.supabase.co/functions/v1/latto-posters?imdb=tt1375666&width=300")
         XCTAssertNil(CoverLookup.endpoint(base: base, imdbID: "nope"))
     }
+
+    func testDisplayTitle() {
+        XCTAssertEqual(ReleaseName.displayTitle("VisionQuest.S01E07.Impossible.1080p.WEB.h264-RAWR[EZTVx.to].mkv"), "VisionQuest · S01E07")
+        XCTAssertEqual(ReleaseName.displayTitle("Josephine.2026.CAM.1080p.x264.mp4"), "Josephine (2026)")
+        XCTAssertEqual(ReleaseName.displayTitle("The.Bear.S02.COMPLETE.720p"), "The Bear · Season 2")
+        XCTAssertEqual(ReleaseName.displayTitle("Big Buck Bunny.mp4"), "Big Buck Bunny")
+    }
 }

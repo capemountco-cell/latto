@@ -450,3 +450,20 @@ public enum CoverLookup {
         return c?.url
     }
 }
+
+extension ReleaseName {
+    /// A short, readable name for a torrent file: "VisionQuest · S01E07",
+    /// "Josephine (2026)", "The Bear · Season 2". Falls back to the cleaned name
+    /// without its extension when no title can be picked out.
+    public static func displayTitle(_ raw: String) -> String {
+        let noExt = raw.replacingOccurrences(of: #"\.(mkv|mp4|m4v|avi|mov|webm|ts|wmv|flv)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let r = ReleaseName(noExt)
+        let title = r.titlePart.trimmingCharacters(in: CharacterSet.alphanumerics.inverted.subtracting(CharacterSet(charactersIn: ")!?'")))
+        let startsWithMarker = title.range(of: "^(?:" + markerPattern + ")", options: [.regularExpression, .caseInsensitive]) != nil
+        guard title.count >= 2, !startsWithMarker else { return r.cleaned }
+        if let s = r.season, let e = r.episode { return "\(title) · " + String(format: "S%02dE%02d", s, e) }
+        if let s = r.season { return "\(title) · Season \(s)" }
+        if let y = r.year { return "\(title) (\(y))" }
+        return title
+    }
+}

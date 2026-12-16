@@ -47,13 +47,21 @@ struct StreamView: View {
                            center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: 560)
                 .ignoresSafeArea()
             if let poster = model.posterURL, let u = URL(string: poster) {
-                AsyncImage(url: u) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill().blur(radius: 50).opacity(0.22).scaleEffect(1.2)
+                // Drawn in an overlay of a clear view so the poster's own size (a 2:3
+                // image filled to the screen height is wider than the phone) can't
+                // stretch the layout past the screen edges.
+                Color.clear
+                    .overlay {
+                        AsyncImage(url: u) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFill().blur(radius: 50).opacity(0.22).scaleEffect(1.2)
+                            }
+                        }
                     }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                    .clipped()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             VStack(spacing: 0) {
                 HStack {
@@ -66,7 +74,7 @@ struct StreamView: View {
 
                 Spacer(minLength: 16)
                 VStack(spacing: 28) {
-                    ProgressRing(fraction: model.loading.fraction, label: ringLabel)
+                    ProgressRing(fraction: model.loading.fraction, label: ringLabel, tint: model.isWaitingForPeers ? Self.amber : Theme.accent)
                     VStack(spacing: 6) {
                         Text(model.statusTitle)
                             .font(.system(size: 22, weight: .semibold))
@@ -80,17 +88,21 @@ struct StreamView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                     }
-                    StepBar(progress: model.loading).frame(width: 280)
+                    StepBar(progress: model.loading, waitingForPeers: model.isWaitingForPeers).frame(width: 280)
                 }
+                .frame(maxWidth: 340)
                 .padding(.horizontal, 20)
+                .padding(.bottom, 40)
                 Spacer(minLength: 16)
 
                 VStack(spacing: 12) {
                     fileCard
-                    Text(model.footnote)
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.56))
-                        .multilineTextAlignment(.center)
+                    if !model.footnote.isEmpty {
+                        Text(model.footnote)
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.58))
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: 440)
                 .padding(.horizontal, 20)
@@ -99,10 +111,11 @@ struct StreamView: View {
         }
     }
 
+    static let amber = Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255)
+
     private var ringLabel: String {
         switch model.loading.step {
-        case .peers, .info: return "starting"
-        case .buffer: return "buffered"
+        case .peers, .info, .buffer: return "starting"
         case .play: return "ready"
         }
     }
@@ -110,7 +123,7 @@ struct StreamView: View {
     private var statsPill: some View {
         let peers = model.stats.connectedPeers
         return HStack(spacing: 8) {
-            Circle().fill(peers > 0 ? Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255) : Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255))
+            Circle().fill(peers > 0 ? Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255) : Self.amber)
                 .frame(width: 8, height: 8)
             Text("\(peers) peer\(peers == 1 ? "" : "s")")
             Text("·").foregroundStyle(.white.opacity(0.35))
@@ -118,6 +131,8 @@ struct StreamView: View {
         }
         .font(.system(size: 13, weight: .semibold).monospacedDigit())
         .foregroundStyle(.white)
+        .lineLimit(1)
+        .fixedSize()
         .padding(.horizontal, 12)
         .frame(height: 32)
         .background(Color.white.opacity(0.06), in: Capsule())
@@ -146,15 +161,16 @@ struct StreamView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.file?.name ?? model.title)
+                    Text(ReleaseName.displayTitle(model.file?.name ?? model.title))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if !model.fileDetail.isEmpty {
-                        Text(model.fileDetail).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                        Text(model.fileDetail).font(.system(size: 13)).foregroundStyle(.white.opacity(0.58)).lineLimit(1)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 0)
                 if many {
                     Text("Change").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
@@ -193,12 +209,13 @@ struct StreamView: View {
 struct ProgressRing: View {
     let fraction: Double
     let label: String
+    var tint: Color = Theme.accent
     var body: some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.08), lineWidth: 6)
             Circle()
                 .trim(from: 0, to: max(0.005, fraction))
-                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .stroke(tint, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(.easeOut(duration: 0.4), value: fraction)
             VStack(spacing: 2) {
@@ -223,16 +240,19 @@ struct ProgressRing: View {
 /// Peers · Info · Buffer · Play, each with its own little bar.
 struct StepBar: View {
     let progress: LoadingProgress
+    /// Paints the Peers step amber while nobody is connected.
+    var waitingForPeers = false
     var body: some View {
         HStack(spacing: 6) {
             ForEach(LoadingProgress.Step.allCases, id: \.self) { step in
-                let fill = progress.fill(of: step)
+                let waiting = waitingForPeers && step == .peers
+                let fill = waiting ? 1 : progress.fill(of: step)
                 let past = step.rawValue < progress.step.rawValue
                 VStack(spacing: 8) {
                     GeometryReader { g in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.10))
-                            Capsule().fill(past ? Color.white.opacity(0.85) : Theme.accent)
+                            Capsule().fill(waiting ? StreamView.amber : past ? Color.white.opacity(0.85) : Theme.accent)
                                 .frame(width: g.size.width * fill)
                                 .animation(.easeOut(duration: 0.4), value: fill)
                         }
@@ -240,13 +260,13 @@ struct StepBar: View {
                     .frame(height: 4)
                     Text(step.label)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(step == progress.step ? .white : past ? .white.opacity(0.70) : .white.opacity(0.52))
+                        .foregroundStyle(waiting ? StreamView.amber : step == progress.step ? .white : past ? .white.opacity(0.72) : .white.opacity(0.55))
                 }
                 .frame(maxWidth: .infinity)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(progress.step.rawValue + 1) of 4, \(progress.step.label)")
+        .accessibilityLabel("Step \(progress.step.rawValue + 1) of 4, \(progress.step.label)\(waitingForPeers ? ", waiting for peers" : "")")
     }
 }
 

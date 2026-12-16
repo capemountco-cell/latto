@@ -185,9 +185,14 @@ final class StreamModel: ObservableObject {
         switch loading.step {
         case .peers: return elapsed > 20 ? "Still looking for peers" : "Finding peers"
         case .info: return file == nil && info != nil ? "Choose a file" : "Reading torrent info"
-        case .buffer: return "Buffering"
+        case .buffer: return isWaitingForPeers ? "Waiting for peers" : "Buffering"
         case .play: return "Starting playback"
         }
+    }
+
+    /// The torrent info is in but nobody is sending data yet.
+    var isWaitingForPeers: Bool {
+        loading.step == .buffer && stats.connectedPeers == 0 && stats.downloadRate < 1024 && stats.headProgress < 1
     }
 
     /// One line of live numbers under the title.
@@ -201,6 +206,9 @@ final class StreamModel: ObservableObject {
             if file == nil && info != nil { return "This torrent has several videos" }
             return "Connected to \(peers) · file list \(Int(stats.metadataProgress * 100))%"
         case .buffer:
+            if isWaitingForPeers && stats.headProgress == 0 {
+                return "Torrent info is ready. Looking for someone to download from."
+            }
             let total = Double(stats.headBytes)
             let have = total * stats.headProgress
             var text = "\(Self.mb(have)) of \(Self.mb(total))"
@@ -219,7 +227,8 @@ final class StreamModel: ObservableObject {
         switch loading.step {
         case .peers: return elapsed > 20 ? "Few seeders? This can take up to a minute." : "Most torrents connect in a few seconds."
         case .info: return "The file list comes from the peers themselves."
-        case .buffer, .play: return "Playback starts once the first \(Self.mb(Double(stats.headBytes))) is in."
+        case .buffer: return isWaitingForPeers ? "Few seeders? This can take up to a minute." : ""
+        case .play: return ""
         }
     }
 
