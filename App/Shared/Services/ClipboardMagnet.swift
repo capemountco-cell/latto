@@ -32,7 +32,10 @@ final class ClipboardMagnet: ObservableObject {
             available = false
             return
         }
-        pb.detectPatterns(for: [.probableWebURL, .links]) { [weak self] result in
+        // Key-path form (iOS 15+): \.links is the data-detector link pattern.
+        // Neither reveals the text, so iOS doesn't ask "Allow Paste?".
+        let patterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.probableWebURL, \.links]
+        pb.detectPatterns(for: patterns) { [weak self] result in
             let found = (try? result.get())?.isEmpty == false
             DispatchQueue.main.async {
                 guard let self, UIPasteboard.general.changeCount == change else { return }
