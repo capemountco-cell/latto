@@ -180,7 +180,7 @@ struct ResultRowStyle: ButtonStyle {
                 FlowTags(result: result, liveSeeders: playability?.isLive == true ? playability?.seeders : nil)
                     .opacity(visited && !pressed ? 0.75 : 1)
                 if let playability, !playability.detail.isEmpty {
-                    Text(checking ? "Checking who's seeding…" : playability.detail)
+                    Text(checking ? "Checking who's seeding now… · " + playability.detail : playability.detail)
                         .font(.lattoCaption)
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(2)
@@ -247,8 +247,9 @@ struct PlayabilityBadge: View {
     }
 
     var body: some View {
-        let tint = checking ? Theme.textTertiary : Self.color(value.tier)
-        let bars = checking ? 0 : value.tier.rawValue + 1
+        // While the trackers are asked, show the estimate from the site's count, dimmed.
+        let tint = Self.color(value.tier).opacity(checking ? 0.6 : 1)
+        let bars = value.tier.rawValue + 1
         HStack(spacing: 6) {
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<4, id: \.self) { i in
@@ -258,7 +259,7 @@ struct PlayabilityBadge: View {
                 }
             }
             .frame(height: 14, alignment: .bottom)
-            Text(checking ? "Checking" : "\(value.label) · \(value.score)")
+            Text("\(value.label) · \(value.score)")
                 .font(.system(size: 12, weight: .bold))
                 .monospacedDigit()
                 .lineLimit(1)
@@ -270,7 +271,7 @@ struct PlayabilityBadge: View {
         .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(checking ? "Checking seeders" : "\(value.label), \(value.score) out of 100")
+        .accessibilityLabel("\(value.label), \(value.score) out of 100\(checking ? ", checking seeders" : "")")
     }
 }
 

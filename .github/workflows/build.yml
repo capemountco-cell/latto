@@ -127,7 +127,7 @@ jobs:
 
       - name: Search screenshot (diagnostic)
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           APP="build/mac/Build/Products/Release/Latto.app"
           pkill -x Latto || true
@@ -135,7 +135,8 @@ jobs:
           LATTO_AUTOSEARCH="sintel" "$APP/Contents/MacOS/Latto" > /dev/null 2>&1 &
           PID=$!
           sleep 12; screencapture -x playthrough/search-12s.png || true
-          sleep 13; screencapture -x playthrough/search-25s.png || true
+          sleep 18; screencapture -x playthrough/search-30s.png || true
+          sleep 15; screencapture -x playthrough/search-45s.png || true
           kill $PID 2>/dev/null || true
           cat playthrough/search.log || true
 
