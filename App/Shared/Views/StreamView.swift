@@ -103,6 +103,14 @@ struct StreamView: View {
                             .foregroundStyle(.white.opacity(0.58))
                             .multilineTextAlignment(.center)
                     }
+                    if let diag = model.diagnostics {
+                        Text(diag)
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Self.amber.opacity(0.9))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 }
                 .frame(maxWidth: 440)
                 .padding(.horizontal, 20)

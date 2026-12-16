@@ -2,6 +2,7 @@ import SwiftUI
 import LattoCore
 #if os(iOS)
 import AVFoundation
+import UIKit
 #endif
 
 @main
@@ -12,6 +13,14 @@ struct LattoApp: App {
         #if os(iOS)
         // Lets video keep its sound with the ring switch on, and enables Picture in Picture.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            TorrentEngine.shared.networkChanged()
+        }
+        #else
+        // Connections to peers die while a Mac sleeps.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            TorrentEngine.shared.networkChanged()
+        }
         #endif
     }
 

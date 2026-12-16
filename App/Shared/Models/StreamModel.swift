@@ -254,6 +254,24 @@ final class StreamModel: ObservableObject {
         }
     }
 
+    /// Shown under the file card once a start has taken more than 15 s, so a stuck
+    /// stream says where it is stuck: trackers, finding peers, or peers not answering.
+    var diagnostics: String? {
+        guard elapsed > 15, loading.step != .play, stats.connectedPeers == 0, stats.downloadRate < 1024 else { return nil }
+        let s = stats
+        var parts = ["Trackers \(s.trackersAnswered) of \(s.trackersTotal) answered", "\(s.knownPeers) peers found"]
+        if s.peersTried > 0 { parts.append("\(s.peersTried) tried, \(s.peersAnswered) answered") }
+        var line = parts.joined(separator: " · ")
+        if s.knownPeers > 20 && s.peersTried > 20 && s.peersAnswered == 0 {
+            line += "\nPeers aren't answering. A VPN, firewall or network that blocks BitTorrent can cause this."
+        } else if s.trackersTotal > 0 && s.trackersAnswered == 0 {
+            line += "\nNo tracker answered. Check the internet connection."
+        } else if s.knownPeers == 0 && s.trackersAnswered > 0 {
+            line += "\nNobody is sharing this torrent right now. Try another result."
+        }
+        return line
+    }
+
     var footnote: String {
         switch loading.step {
         case .peers: return elapsed > 20 ? "Few seeders? This can take up to a minute." : "Most torrents connect in a few seconds."

@@ -33,6 +33,10 @@ public final class TorrentSession: @unchecked Sendable {
     private let maxPeers = 45
     private let maxConnecting = 14
 
+    private var trackersAnswered = Set<String>()
+    private var peersTried = 0
+    private var peersAnswered = 0
+    private var lastRescue: Double = 0
     private var udpAnnounces: [ObjectIdentifier: UDPTrackerAnnounce] = [:]
     private var nextAnnounce: [String: Double] = [:]
     private var xsFetched = false
@@ -218,6 +222,7 @@ public final class TorrentSession: @unchecked Sendable {
             let n = nextPeerNumber
             nextPeerNumber += 1
             guard let conn = PeerConnection(id: n, address: addr, session: self) else { continue }
+            peersTried += 1
             peers[n] = conn
             conn.start(on: queue, handshake: Handshake(infoHash: infoHash, peerId: peerId).encoded())
             budget -= 1
@@ -225,6 +230,7 @@ public final class TorrentSession: @unchecked Sendable {
     }
 
     func peerDidHandshake(_ peer: PeerConnection) {
+        peersAnswered += 1
         if peer.supportsExtensions {
             peer.send(.extended(id: 0, payload: ExtensionProtocol.ourHandshake(metadataSize: info?.rawInfo.count)))
         }
@@ -438,6 +444,7 @@ public final class TorrentSession: @unchecked Sendable {
                 self.queue.async {
                     switch result {
                     case .success(let r):
+                        self.trackersAnswered.insert(tracker)
                         let interval = Double(min(max(r.interval, 120), 1800))
                         self.nextAnnounce[tracker] = self.now + (self.peers.count < 5 ? 90 : interval)
                         self.addPeers(r.peers)
@@ -492,9 +499,36 @@ public final class TorrentSession: @unchecked Sendable {
             readers[id] = nil
             picker?.removeReader(id)
         }
+        rescueIfStuck()
         dialMore()
         announceDue()
         publish()
+    }
+
+    /// Nobody connected: every 15 s retry every known peer (not only ones idle for a
+    /// minute) and ask all trackers again, so a Wi-Fi hiccup or a Mac waking from
+    /// sleep doesn't leave the stream waiting for a minute or more.
+    private func rescueIfStuck(force: Bool = false) {
+        let t = now
+        let connected = peers.values.contains { $0.handshaken }
+        guard force || (!connected && t - startedAt > 10 && t - lastRescue >= 15) else { return }
+        lastRescue = t
+        let busy = Set(peers.values.map(\.address))
+        dialQueue = known.filter { !busy.contains($0) }.shuffled()
+        for tr in trackers { nextAnnounce[tr] = min(nextAnnounce[tr] ?? 0, t) }
+    }
+
+    /// The device's network changed (Wi-Fi rejoined, Mac woke up): connections made
+    /// on the old network are dead, so drop quiet ones and start over at once.
+    public func networkChanged() {
+        queue.async { [self] in
+            guard started, !stopped else { return }
+            let t = now
+            for p in peers.values where !p.handshaken || t - p.lastDataAt > 5 { p.close() }
+            rescueIfStuck(force: true)
+            dialMore()
+            announceDue()
+        }
     }
 
     private func fail(_ message: String) {
@@ -508,6 +542,10 @@ public final class TorrentSession: @unchecked Sendable {
         s.downloadRate = rate
         s.connectedPeers = peers.values.filter { $0.handshaken }.count
         s.knownPeers = known.count
+        s.trackersAnswered = trackersAnswered.count
+        s.trackersTotal = trackers.count
+        s.peersTried = peersTried
+        s.peersAnswered = peersAnswered
         s.activeWebSeeds = webSeedInFlight.values.filter { $0 > 0 }.count
         s.downloadedBytes = downloaded
         s.selectedFile = selectedFile

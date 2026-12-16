@@ -27,5 +27,11 @@ public struct TorrentStats: Equatable, Sendable {
     public var headProgress: Double = 0
     /// Bytes in that first piece, for "x of y MB" text.
     public var headBytes: Int64 = 0
+    /// Diagnostics for a stream that won't start: trackers that answered (of all
+    /// tried), peers dialled, and peers that ever completed a handshake.
+    public var trackersAnswered: Int = 0
+    public var trackersTotal: Int = 0
+    public var peersTried: Int = 0
+    public var peersAnswered: Int = 0
     public init() {}
 }

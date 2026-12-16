@@ -1,5 +1,6 @@
 #if canImport(Network)
 import Foundation
+import Network
 
 /// Owns the stream server and the active torrent sessions.
 public final class TorrentEngine: @unchecked Sendable {
@@ -12,12 +13,34 @@ public final class TorrentEngine: @unchecked Sendable {
     private var sessions: [String: TorrentSession] = [:]
     private var holds: [ObjectIdentifier: Int] = [:]
     private let lock = NSLock()
+    private let pathMonitor = NWPathMonitor()
+    private var lastPathKey: String?
 
     public init(cacheRoot: URL? = nil) {
         let base = cacheRoot ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LattoStreams", isDirectory: true)
         self.cacheRoot = base
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         server.resolve = { [weak self] hash in self?.lookup(hash) }
+        // Wi-Fi rejoined, a different network, a Mac waking from sleep: peer
+        // connections from before are dead, so tell running sessions to start over.
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let key = "\(path.status)|" + path.availableInterfaces.map(\.name).joined(separator: ",")
+            let changed = self.lastPathKey != nil && self.lastPathKey != key
+            self.lastPathKey = key
+            guard changed, path.status == .satisfied else { return }
+            self.networkChanged()
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "latto.path"))
+    }
+
+    /// Restarts peer discovery in running sessions. Also called by the app when a Mac
+    /// wakes from sleep or the iPhone app returns to the foreground.
+    public func networkChanged() {
+        lock.lock()
+        let running = Array(sessions.values)
+        lock.unlock()
+        for s in running { s.networkChanged() }
     }
 
     func lookup(_ hash: String) -> TorrentSession? {
