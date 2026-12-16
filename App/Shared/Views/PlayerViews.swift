@@ -87,15 +87,10 @@ final class NativePlayerController: PlaybackControlling {
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = volume
         player.isMuted = isMuted
-        // Play from the Wi-Fi address from the start when there is one. An AirPlay TV
-        // fetches the stream itself and can't reach 127.0.0.1, and swapping the item
-        // after AirPlay has begun can end the session a few seconds in.
-        if let network = urls.network {
-            usingNetworkURL = true
-            load(network, at: resumeAt)
-        } else {
-            load(urls.local, at: resumeAt)
-        }
+        // On this device play from 127.0.0.1: the Wi-Fi address can be blocked by the
+        // Mac firewall or iOS Local Network permission, and the player then just stalls.
+        // The switch to the Wi-Fi address happens when the AirPlay menu opens (below).
+        load(urls.local, at: resumeAt)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -127,7 +122,9 @@ final class NativePlayerController: PlaybackControlling {
             .store(in: &itemBag)
         currentURL = url
         player.replaceCurrentItem(with: item)
-        if let s = seconds, s > 5 { player.seek(to: CMTime(seconds: s, preferredTimescale: 600)) }
+        if let s = seconds, s > 1 {
+            player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600))
+        }
         player.play()
     }
 
@@ -153,8 +150,12 @@ final class NativePlayerController: PlaybackControlling {
             return
         }
         recoveries = recoveries.filter { Date().timeIntervalSince($0) < 60 }
-        guard recoveries.count < 3, let url = currentURL else { return }
+        guard recoveries.count < 3, var url = currentURL else { return }
         recoveries.append(Date())
+        if usingNetworkURL && !isExternal {
+            usingNetworkURL = false
+            url = urls.local
+        }
         let wasPlaying = wantsPlay
         load(url, at: lastGoodTime)
         if !wasPlaying { player.pause() }
@@ -162,6 +163,29 @@ final class NativePlayerController: PlaybackControlling {
 
     /// Whether the person wants it playing (paused by them vs. stalled).
     private var wantsPlay = true
+
+    private var preparingAirPlay = false
+
+    /// Called as the AirPlay menu opens, before a TV is picked: moves playback to the
+    /// Wi-Fi address (which the TV can reach) while it is still on this device, so the
+    /// TV is handed a working URL from the first second. Only if that address answers.
+    func prepareForAirPlay() {
+        guard !usingNetworkURL, !preparingAirPlay, let network = urls.network else { return }
+        preparingAirPlay = true
+        Task { [weak self] in
+            var req = URLRequest(url: network, timeoutInterval: 2)
+            req.httpMethod = "HEAD"
+            let ok = ((try? await URLSession.shared.data(for: req))?.1 as? HTTPURLResponse)?.statusCode == 200
+            guard let self else { return }
+            self.preparingAirPlay = false
+            guard ok, !self.usingNetworkURL else { return }
+            self.usingNetworkURL = true
+            let t = self.player.currentTime().seconds
+            let wasPlaying = self.wantsPlay
+            self.load(network, at: t.isFinite ? t : nil)
+            if !wasPlaying { self.player.pause() }
+        }
+    }
 
     private func externalChanged(_ active: Bool) {
         isExternal = active
@@ -270,15 +294,18 @@ struct NativeVideoSurface: UIViewRepresentable {
 }
 
 struct AirPlayButton: UIViewRepresentable {
+    var onWillOpen: () -> Void = {}
+    func makeCoordinator() -> AirPlayPickerDelegate { AirPlayPickerDelegate(onWillOpen: onWillOpen) }
     func makeUIView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
+        v.delegate = context.coordinator
         v.prioritizesVideoDevices = true
         v.tintColor = .white
         v.activeTintColor = UIColor(Theme.accent)
         v.backgroundColor = .clear
         return v
     }
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ v: AVRoutePickerView, context: Context) { context.coordinator.onWillOpen = onWillOpen }
 }
 #else
 final class PlayerLayerView: NSView {
@@ -313,17 +340,30 @@ struct NativeVideoSurface: NSViewRepresentable {
 
 struct AirPlayButton: NSViewRepresentable {
     let player: AVPlayer
+    var onWillOpen: () -> Void = {}
+    func makeCoordinator() -> AirPlayPickerDelegate { AirPlayPickerDelegate(onWillOpen: onWillOpen) }
     func makeNSView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
+        v.delegate = context.coordinator
         v.player = player
         v.isRoutePickerButtonBordered = false
         v.setRoutePickerButtonColor(.white, for: .normal)
         v.setRoutePickerButtonColor(NSColor(Theme.accent), for: .active)
         return v
     }
-    func updateNSView(_ v: AVRoutePickerView, context: Context) { v.player = player }
+    func updateNSView(_ v: AVRoutePickerView, context: Context) {
+        v.player = player
+        context.coordinator.onWillOpen = onWillOpen
+    }
 }
 #endif
+
+/// Tells the player the AirPlay menu is opening, so it can get ready for a TV.
+final class AirPlayPickerDelegate: NSObject, AVRoutePickerViewDelegate {
+    var onWillOpen: () -> Void
+    init(onWillOpen: @escaping () -> Void) { self.onWillOpen = onWillOpen }
+    func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) { onWillOpen() }
+}
 
 // MARK: VLC (MKV with codecs AVPlayer can't take, AVI, WebM, …)
 

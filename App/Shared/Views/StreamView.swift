@@ -337,14 +337,14 @@ struct NativePlayerHost: View {
                         .padding(.trailing, 4)
                 }
                 #if os(iOS)
-                AirPlayButton()
+                AirPlayButton(onWillOpen: { controller.prepareForAirPlay() })
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("AirPlay")
                 if AVPictureInPictureController.isPictureInPictureSupported() {
                     PlayerBarIcon(systemName: "pip.enter", label: "Picture in Picture") { controller.pip?.startPictureInPicture() }
                 }
                 #else
-                AirPlayButton(player: controller.player)
+                AirPlayButton(player: controller.player, onWillOpen: { controller.prepareForAirPlay() })
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("AirPlay")
                 #endif
