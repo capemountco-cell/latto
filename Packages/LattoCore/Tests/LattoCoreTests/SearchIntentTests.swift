@@ -93,7 +93,9 @@ final class SearchIntentTests: XCTestCase {
         XCTAssertEqual(SearchPlan.queries(intent: intent, officialTitle: "VisionQuest", target: (1, 8)),
                        ["VisionQuest S01E08", "vision quest S01E08", "VisionQuest", "vision quest"])
         let movie = SearchIntent.parse("dune 2021 movie")
-        XCTAssertEqual(SearchPlan.queries(intent: movie, officialTitle: nil, target: nil), ["dune 2021", "dune"])
+        XCTAssertEqual(SearchPlan.queries(intent: movie, officialTitle: nil, target: nil), ["dune.2021", "dune 2021", "dune"])
+        let jo = SearchIntent.parse("Josephine")
+        XCTAssertEqual(SearchPlan.queries(intent: jo, officialTitle: "Josephine", target: nil, movieYear: 2026), ["Josephine.2026", "Josephine 2026", "Josephine"])
         XCTAssertEqual(SearchPlan.cleanTitle("Grey's Anatomy"), "Greys Anatomy")
     }
 
@@ -109,5 +111,47 @@ final class SearchIntentTests: XCTestCase {
         XCTAssertEqual(show.latestAired?.number, 8)
         XCTAssertNil(show.upcoming)
         XCTAssertTrue(TVShowInfo.searchURL("vision quest").absoluteString.contains("singlesearch/shows?q=vision%20quest"))
+    }
+
+    func testJosephineFindsTheFilmNotNamesakes() {
+        let results = [
+            r("[OnlyFans] Josephine Jackson Darkstalkers Resurrection (2026)[720p][xFans].mp4", 146),
+            r("[AuntJudysXXX] Josephine Keep the Water Going (26.07.26)[720p][x264][xFans].mp4", 32),
+            r("MomWantsToBreed 24 06 19 Josephine Jackson Stepmom Cant Resist", 26),
+            r("Vampired 25 05 16 Emiri Momota Josephine Jackson And Maria Naga", 26),
+            r("MetArt - Fedra, Josephine Jane, Julia Morozzi, Maisie - 4 sets, 486 photos", 25),
+            r("Quinn, Josephine - Como el mundo creo Occidente [79810] (r1.0).epub", 24),
+            r("AuntJudysXXX 26 07 26 Josephine XXX 1080p MP4-WRB [XC]", 18),
+            r("Beyond Oak Island S02E05 The Lost Josephine Mine 720p WEB h264-K", 11),
+            r("Josephine.Ange.Gardien.S22E02.Part.2.FRENCH.1080p.WEB.H264-AMB3R", 5),
+            r("Josephine.2026.CAM.720p.EN-CinemaCity", 9),
+            r("Josephine.2026.CAM.1080p.EN-CinemaCity", 5),
+        ]
+        let intent = SearchIntent.parse("Josephine")
+        let ranked = SearchRanker.rank(results, intent: intent, titles: ["josephine", "Josephine"], knownYear: 2026)
+        let names = ranked.map(\.result.name)
+        XCTAssertEqual(Array(names.prefix(2)), ["Josephine.2026.CAM.720p.EN-CinemaCity", "Josephine.2026.CAM.1080p.EN-CinemaCity"])
+        XCTAssertFalse(names.contains { $0.contains("Jackson") || $0.contains("XXX") || $0.contains("MetArt") || $0.hasSuffix(".epub") || $0.contains("Oak Island") })
+        XCTAssertEqual(ReleaseInfo.quality(in: names[0]), "CAM")
+        XCTAssertEqual(ReleaseName("Josephine.2026.CAM.720p.EN-CinemaCity").titlePart, "Josephine")
+    }
+
+    func testIMDbSuggestions() {
+        let json = """
+        {"d":[{"id":"/best-of/","l":"Best Of"},
+          {"i":{"imageUrl":"https://img/jo.jpg"},"id":"tt32321285","l":"Josephine","q":"feature","qid":"movie","y":2026,"s":"Channing Tatum"},
+          {"id":"tt0000001","l":"Josephine","qid":"movie","y":1938},
+          {"id":"nm2907225","l":"Joséphine Jobert"},
+          {"id":"tt23112594","l":"VisionQuest","qid":"tvMiniSeries","y":2026},
+          {"id":"tt0090270","l":"Vision Quest","qid":"movie","y":1985}]}
+        """
+        let all = TitleSuggestion.parse(Data(json.utf8))
+        XCTAssertEqual(all.count, 4)
+        let jo = TitleSuggestion.best(all, for: SearchIntent.parse("josephine"))
+        XCTAssertEqual(jo?.year, 2026); XCTAssertEqual(jo?.kind, .movie); XCTAssertEqual(jo?.posterURL, "https://img/jo.jpg")
+        XCTAssertEqual(TitleSuggestion.best(all, for: SearchIntent.parse("josephine 1938"))?.imdbID, "tt0000001")
+        XCTAssertEqual(TitleSuggestion.best(all, for: SearchIntent.parse("vision quest latest episode"))?.title, "VisionQuest")
+        XCTAssertEqual(TitleSuggestion.best(all, for: SearchIntent.parse("the movie vision quest"))?.year, 1985)
+        XCTAssertEqual(TitleSuggestion.url(for: "Vision Quest")?.absoluteString, "https://v2.sg.media-imdb.com/suggestion/v/vision%20quest.json")
     }
 }

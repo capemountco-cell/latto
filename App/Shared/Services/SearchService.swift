@@ -73,10 +73,19 @@ final class SearchService {
         let intent = SearchIntent.parse(q)
         let title = intent.title.isEmpty ? q : intent.title
 
-        var show: TVShowInfo?
-        if intent.kind != .movie {
-            show = await Self.lookUpShow(title)
+        // IMDb says what the title is (film or series, which year); TVMaze has episode lists.
+        async let suggestionsTask = Self.lookUpTitles(title)
+        async let showTask: TVShowInfo? = intent.kind == .movie ? nil : Self.lookUpShow(title)
+        let suggestion = TitleSuggestion.best(await suggestionsTask, for: intent)
+        var show = await showTask
+        if show == nil, let s = suggestion, s.kind == .series, SearchRanker.compact(s.title) != SearchRanker.compact(title) {
+            show = await Self.lookUpShow(s.title)
         }
+        // A same-named film is the better answer unless the request is about episodes.
+        if let s = suggestion, s.kind == .movie, !intent.isEpisodeQuery, intent.season == nil, intent.kind != .show {
+            show = nil
+        }
+        let movie = suggestion?.kind == .movie && show == nil ? suggestion : nil
         var target: (season: Int, episode: Int?)?
         var answer: SearchAnswer?
         if let show {
@@ -99,12 +108,17 @@ final class SearchService {
         } else if let season = intent.season {
             target = (season, nil)
         }
+        if let m = movie {
+            answer = SearchAnswer(heading: "Film", title: m.year.map { "\(m.title) (\($0))" } ?? m.title,
+                                  detail: m.cast ?? "", posterURL: m.posterURL)
+        }
         if intent.wantsLatest && target == nil {
             answer = SearchAnswer(heading: "Latest episode", title: title.capitalized,
                                   detail: "Couldn't find this show's episode list, so the newest uploads are shown first.", posterURL: nil)
         }
 
-        let queries = SearchPlan.queries(intent: intent, officialTitle: show?.name, target: target)
+        let queries = SearchPlan.queries(intent: intent, officialTitle: show?.name ?? suggestion?.title, target: target,
+                                         movieYear: movie?.year)
         let serverSources = Set([SourceID.torrentsCSV, .tpb, .nyaa].filter(isEnabled).map(\.rawValue))
         let useExt = isEnabled(.extTo)
 
@@ -124,20 +138,37 @@ final class SearchService {
 
         var titles = [title]
         if let name = show?.name { titles.append(name) }
-        var ranked = SearchRanker.rank(merged, intent: intent, titles: titles, target: target)
+        if let name = suggestion?.title { titles.append(name) }
+        var ranked = SearchRanker.rank(merged, intent: intent, titles: titles, target: target, knownYear: movie?.year,
+                                       hideAdult: !defaults.bool(forKey: "showAdultResults"))
+        if movie != nil, !ranked.isEmpty, ranked.prefix(5).allSatisfy({ ReleaseInfo.isCam($0.result.name) }) {
+            answer?.detail = "Only cinema recordings (CAM) so far. It's probably still in theaters; better copies appear when it's released at home."
+        }
         if intent.wantsLatest && target == nil {
             ranked.sort { ($0.result.addedUnix ?? 0) > ($1.result.addedUnix ?? 0) }
         }
         let results: [SearchResult]
         if ranked.isEmpty {
             // Nothing matched the title: show what came back rather than an empty page, minus the dangerous files.
-            results = merged.filter { !SearchRanker.isJunk($0.name) }
+            // When the title is known, unrelated namesakes are noise: show nothing rather than them.
+            let showAdult = defaults.bool(forKey: "showAdultResults")
+            results = (movie != nil || show != nil) ? [] : merged.filter { !SearchRanker.isJunk($0.name) && (showAdult || !SearchRanker.isAdult($0.name)) }
             if !results.isEmpty { errors.append("None of these clearly match “\(title)”. Check the spelling.") }
+            if movie != nil { answer?.detail = "No copies of this film are shared yet. Check back once it's released at home." }
         } else {
             results = ranked.map(\.result)
         }
         return SearchOutcome(results: results, errors: errors, answer: answer,
                              exactIDs: Set(ranked.filter(\.exact).map(\.result.id)))
+    }
+
+    nonisolated static func lookUpTitles(_ title: String) async -> [TitleSuggestion] {
+        guard let url = TitleSuggestion.url(for: title) else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue("Latto", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+        return TitleSuggestion.parse(data)
     }
 
     /// TVMaze is free and keyless. Only trusted when its name is the same title, so a

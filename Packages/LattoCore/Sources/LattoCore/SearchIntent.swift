@@ -118,6 +118,12 @@ public struct ReleaseName: Equatable, Sendable {
     /// "S01", "Season 1", "S01 Complete" with no single episode.
     public var isSeasonPack: Bool
     public var year: Int?
+    /// The words before the first year / episode / quality / source marker:
+    /// "Josephine" in "Josephine.2026.CAM.1080p", "Josephine Jackson" in
+    /// "[OnlyFans] Josephine Jackson Darkstalkers (2026)".
+    public var titlePart: String
+
+    static let markerPattern = #"[\(\[]?\b(?:19[2-9]\d|20[0-4]\d)\b|\bs\d{1,2}(?:\s?e\d{1,3})?\b|\b\d{1,2}x\d{2,3}\b|\bseason\b|\bseries\s?\d|\bcomplete\b|\s-\s\d{1,4}\b|\b(?:2160p|1080p|720p|576p|480p|4k|uhd|hdr|web|webrip|web-dl|webdl|bluray|blu-ray|brrip|bdrip|hdrip|dvdrip|dvdscr|hdtv|hdcam|cam|camrip|telesync|hdts|x264|x265|h264|h265|hevc|xvid|proper|repack|remux|imax|extended|unrated|multi|french|german|spanish|italian|hindi)\b"#
 
     public init(_ raw: String) {
         var n = raw
@@ -143,6 +149,12 @@ public struct ReleaseName: Equatable, Sendable {
             isSeasonPack = lower.contains("complete series") || lower.contains("complete season")
         }
         if let g = first(#"\b(19[2-9]\d|20[0-4]\d)\b"#) { year = Int(g[1]) }
+        var part = cleaned
+        if let re = try? NSRegularExpression(pattern: Self.markerPattern, options: [.caseInsensitive]),
+           let m = re.firstMatch(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length)), m.range.location > 0 {
+            part = (cleaned as NSString).substring(to: m.range.location)
+        }
+        titlePart = part.trimmingCharacters(in: CharacterSet(charactersIn: " -–:|([")).trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -162,32 +174,45 @@ public enum SearchRanker {
         return false
     }
 
-    /// How well a release name matches a title: 1 for a full match before the episode
-    /// or year marker, a fraction for partial word overlap, 0 for none.
+    /// Adult scene releases: "Studio 24 06 19 Name …", "[OnlyFans] …", "… XXX 1080p".
+    /// A plain search for a film title is swamped by these when a performer shares the name.
+    public static func isAdult(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        let words = ["xxx", "onlyfans", "xfans", "porn", "brazzers", "bangbros", "realitykings", "naughtyamerica", "metart",
+                     "penthouse", "hentai", "stepmom", "stepsis", "stepsister", "stepdaughter", "milf", "creampie", "blowjob",
+                     "big tits", "tits", "anal", "lesbian sex", "[xc]", "galaxxxy", "manyvids", "chaturbate", "camgirl", "fansly"]
+        if words.contains(where: { lower.contains($0) }) { return true }
+        // Scene naming: a studio name then a yy mm dd date.
+        if lower.range(of: #"^[a-z0-9]+(?:\.com)?[ ._-]\d{2}[ ._-]\d{2}[ ._-]\d{2}[ ._-]"#, options: .regularExpression) != nil { return true }
+        return false
+    }
+
+    /// Books, music, photo sets: never what a film or show search means.
+    public static func isNonVideo(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        let exts = [".epub", ".pdf", ".mobi", ".azw3", ".cbz", ".cbr", ".mp3", ".flac", ".m4a", ".m4b", ".jpg", ".png"]
+        if exts.contains(where: { lower.hasSuffix($0) }) { return true }
+        return lower.range(of: #"\b(?:epub|audiobook|flac|mp3|photos|imageset|discography|soundtrack|ost)\b"#, options: .regularExpression) != nil
+    }
+
+    /// How well a release name matches a title. 1: the release's title words are exactly
+    /// the title. 0.55: they start with it ("Josephine Ange Gardien"). 0.35 or less: the title
+    /// only turns up somewhere in the name (filtered out).
     public static func titleMatch(_ name: ReleaseName, titles: [String]) -> Double {
-        let nameCompact = compact(name.cleaned)
-        let lowerName = name.cleaned.lowercased()
-        var best = 0.0
-        let stop: Set<String> = ["the", "a", "an", "of", "and", "&"]
+        let part = compact(name.titlePart)
+        let whole = compact(name.cleaned)
         var variants: [String] = []
         for t in titles where !t.isEmpty {
             variants.append(t)
-            let lower = t.lowercased()
-            if lower.hasPrefix("the ") { variants.append(String(t.dropFirst(4))) }
+            if t.lowercased().hasPrefix("the ") { variants.append(String(t.dropFirst(4))) }
         }
+        var best = 0.0
         for t in variants {
             let tc = compact(t)
             guard !tc.isEmpty else { continue }
-            if let r = nameCompact.range(of: tc) {
-                // Title near the start of the name counts most ("VisionQuest S01E08…" over "…VisionQuest Reaction").
-                let offset = nameCompact.distance(from: nameCompact.startIndex, to: r.lowerBound)
-                best = max(best, offset <= 2 ? 1 : 0.85)
-            } else {
-                let words = t.lowercased().split(separator: " ").map(String.init).filter { !stop.contains($0) && ($0.count > 1 || Int($0) != nil) }
-                guard !words.isEmpty else { continue }
-                let hits = words.filter { lowerName.contains($0) }.count
-                best = max(best, 0.6 * Double(hits) / Double(words.count))
-            }
+            if part == tc || (part.hasPrefix("the") && part.dropFirst(3) == tc[...]) { return 1 }
+            if part.hasPrefix(tc) { best = max(best, 0.55) }
+            else if whole.contains(tc) { best = max(best, 0.35) }
         }
         return best
     }
@@ -201,11 +226,12 @@ public enum SearchRanker {
     /// Scores and sorts. `titles` are the spellings to accept (the parsed title and,
     /// when known, the official one). `target` is the season/episode being asked for.
     public static func rank(_ results: [SearchResult], intent: SearchIntent, titles: [String],
-                            target: (season: Int, episode: Int?)? = nil) -> [Scored] {
+                            target: (season: Int, episode: Int?)? = nil, knownYear: Int? = nil, hideAdult: Bool = true) -> [Scored] {
         let wantSeason = target?.season ?? intent.season
         let wantEpisode = target?.episode ?? intent.episode
+        let isShow = wantSeason != nil || intent.kind == .show
         var scored: [Scored] = []
-        for r in results where !isJunk(r.name) {
+        for r in results where !isJunk(r.name) && !(hideAdult && isAdult(r.name)) && !isNonVideo(r.name) {
             let name = ReleaseName(r.name)
             let match = titleMatch(name, titles: titles)
             guard match >= 0.5 else { continue }
@@ -223,6 +249,8 @@ public enum SearchRanker {
                     }
                 } else if name.season != nil {
                     score -= 50
+                } else {
+                    score -= 40   // a film of the same name, not the show
                 }
             } else if intent.wantsSeasonPack {
                 if name.isSeasonPack { score += 40 }
@@ -230,7 +258,13 @@ public enum SearchRanker {
                 score -= 40
             }
 
-            if let y = intent.year, let ny = name.year { score += (y == ny ? 20 : -30) }
+            if let y = intent.year {
+                // Typed year: the person means that one.
+                if let ny = name.year { score += (abs(y - ny) <= 1 ? 25 : -40) } else { score -= 5 }
+            } else if let y = knownYear, !isShow {
+                // The lookup's year (the newest film of that name): a nudge, not a filter.
+                if let ny = name.year { score += (abs(y - ny) <= 1 ? 15 : -10) }
+            }
             if let q = intent.quality {
                 score += (r.quality == q ? 25 : -10)
             } else if r.quality == "1080p" {
@@ -239,7 +273,7 @@ public enum SearchRanker {
                 score += 3
             }
             let lower = r.name.lowercased()
-            if lower.range(of: #"\b(?:hd)?cam(?:rip)?\b|\bhdts\b|\btelesync\b|\b(?:ts|tc)\b(?=.*(?:x264|xvid|h264))"#, options: .regularExpression) != nil { score -= 30 }
+            if ReleaseInfo.isCam(r.name) { score -= 30 }
             if lower.contains("sample") || lower.contains("trailer") { score -= 40 }
             // Seeders decide among equally good matches; a dead torrent can't stream.
             score += min(30, log2(Double(r.seeders) + 1) * 3)
@@ -285,6 +319,73 @@ public struct TVShowInfo: Decodable, Equatable, Sendable {
     }
 }
 
+// MARK: IMDb suggestions (public, no key)
+
+/// IMDb's search-box suggestions: official title, year and whether it's a film or a series.
+public struct TitleSuggestion: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case movie, series }
+    public var imdbID: String
+    public var title: String
+    public var year: Int?
+    public var kind: Kind
+    public var posterURL: String?
+    public var cast: String?
+
+    struct Response: Decodable {
+        struct Item: Decodable {
+            struct Img: Decodable { var imageUrl: String? }
+            var id: String?
+            var l: String?
+            var y: Int?
+            var qid: String?
+            var s: String?
+            var i: Img?
+        }
+        var d: [Item]?
+    }
+
+    public static func url(for query: String) -> URL? {
+        let q = query.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let first = q.unicodeScalars.first(where: { CharacterSet.alphanumerics.contains($0) }) else { return nil }
+        let bucket = CharacterSet.lowercaseLetters.contains(first) && first.isASCII ? String(first) : "x"
+        guard let enc = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        return URL(string: "https://v2.sg.media-imdb.com/suggestion/\(bucket)/\(enc).json")
+    }
+
+    /// Every film or series in the response, in IMDb's order.
+    public static func parse(_ data: Data) -> [TitleSuggestion] {
+        guard let r = try? JSONDecoder().decode(Response.self, from: data) else { return [] }
+        return (r.d ?? []).compactMap { it in
+            guard let id = it.id, id.hasPrefix("tt"), let l = it.l else { return nil }
+            let kind: Kind
+            switch it.qid ?? "" {
+            case "movie", "tvMovie", "tvSpecial", "video": kind = .movie
+            case "tvSeries", "tvMiniSeries": kind = .series
+            default: return nil
+            }
+            return TitleSuggestion(imdbID: id, title: l, year: it.y, kind: kind, posterURL: it.i?.imageUrl, cast: it.s)
+        }
+    }
+
+    /// The suggestion that is this exact title. A typed year or kind decides between
+    /// same-named titles; otherwise the newest one wins ("Dune" → 2021, "Josephine" → 2026).
+    public static func best(_ all: [TitleSuggestion], for intent: SearchIntent) -> TitleSuggestion? {
+        func key(_ s: String) -> String {
+            var c = SearchRanker.compact(s.folding(options: .diacriticInsensitive, locale: nil))
+            if c.hasPrefix("the") && c.count > 5 { c.removeFirst(3) }
+            return c
+        }
+        let want = key(intent.title)
+        var pool = all.filter { key($0.title) == want }
+        if intent.kind == .show { pool = pool.filter { $0.kind == .series } }
+        if intent.kind == .movie { pool = pool.filter { $0.kind == .movie } }
+        if let y = intent.year {
+            if let exact = pool.first(where: { $0.year.map { abs($0 - y) <= 1 } ?? false }) { return exact }
+        }
+        return pool.max { ($0.year ?? 0) < ($1.year ?? 0) }
+    }
+}
+
 /// Turns an intent (and the show, when known) into the queries sent to the indexes.
 public enum SearchPlan {
     public static func code(season: Int, episode: Int?) -> String {
@@ -293,7 +394,7 @@ public enum SearchPlan {
 
     /// Most specific first. Index search is word-based, so both the official spelling
     /// ("VisionQuest") and the typed one ("vision quest") are sent when they differ.
-    public static func queries(intent: SearchIntent, officialTitle: String?, target: (season: Int, episode: Int?)?) -> [String] {
+    public static func queries(intent: SearchIntent, officialTitle: String?, target: (season: Int, episode: Int?)?, movieYear: Int? = nil) -> [String] {
         var names: [String] = []
         for n in [officialTitle.map(cleanTitle), intent.title] {
             guard let n, !n.isEmpty, !names.contains(where: { SearchRanker.compact($0) == SearchRanker.compact(n) && $0.lowercased() == n.lowercased() }) else { continue }
@@ -303,12 +404,16 @@ public enum SearchPlan {
         func add(_ q: String) { if !q.isEmpty, !out.contains(where: { $0.lowercased() == q.lowercased() }) { out.append(q) } }
         if let t = target {
             for n in names { add("\(n) \(code(season: t.season, episode: t.episode))") }
-        } else if intent.kind == .movie, let y = intent.year {
-            for n in names { add("\(n) \(y)") }
+        } else if let y = intent.year ?? movieYear {
+            // TPB matches "Josephine.2026" but not "Josephine 2026": send both spellings.
+            for n in names.prefix(1) {
+                add(n.replacingOccurrences(of: " ", with: ".") + ".\(y)")
+                add("\(n) \(y)")
+            }
         }
         // The bare title as well: catches oddly named releases, and the ranker sorts them.
         for n in names { add(n) }
-        return Array(out.prefix(4))
+        return Array(out.prefix(5))
     }
 
     /// "Grey's Anatomy" → "Greys Anatomy": index search chokes on punctuation.

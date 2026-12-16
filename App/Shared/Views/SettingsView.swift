@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject var library: LibraryStore
     @AppStorage("cacheLimitGB") private var cacheLimitGB = 8
     @AppStorage("preferVLC") private var preferVLC = false
+    @AppStorage("showAdultResults") private var showAdult = false
     @State private var cacheBytes: Int64 = 0
     @State private var confirmClearCache = false
 
@@ -21,6 +22,7 @@ struct SettingsView: View {
                         }
                         group("Search sources") {
                             ForEach(SourceID.allCases) { s in SourceToggle(source: s) }
+                            ToggleRow(title: "Show adult results", subtitle: "Off: adult scene releases are hidden, so a search for a film doesn't fill up with performers who share its name.", isOn: $showAdult)
                         }
                         group("Playback") {
                             ToggleRow(title: "Always use VLC player", subtitle: "Plays every format. Off: MP4/MOV use the system player with AirPlay and Picture in Picture.", isOn: $preferVLC)

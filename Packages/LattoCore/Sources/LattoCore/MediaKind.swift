@@ -62,7 +62,13 @@ public enum ByteFormat {
 
 /// Pulls a short quality label out of a release name ("2160p", "1080p", …).
 public enum ReleaseInfo {
+    /// Filmed in a cinema: watchable, but nowhere near a real release.
+    public static func isCam(_ name: String) -> Bool {
+        name.lowercased().range(of: #"\b(?:hd)?cam(?:rip)?\b|\bhdts\b|\btelesync\b|\bhd-?ts\b|\bts(?:rip)?\b(?=.*(?:x264|xvid|h264|720p|1080p))"#, options: .regularExpression) != nil
+    }
+
     public static func quality(in name: String) -> String? {
+        if isCam(name) { return "CAM" }
         let lower = name.lowercased()
         if lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd") { return "4K" }
         if lower.contains("1080p") { return "1080p" }
